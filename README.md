@@ -23,6 +23,7 @@ Detects nested interpreters and code evaluators that bypass static analysis:
 - `perl -e`, `perl -E`
 - `ruby -e`, `ruby -E`
 - `php -r`
+- `pi` (with subcommands, e.g. `pi run`, `pi install`)
 - `eval` (standalone command)
 - `exec` (process replacement, not fd redirection)
 - Process substitution: `<(...)`, `>(...)`

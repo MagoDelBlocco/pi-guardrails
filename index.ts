@@ -1,6 +1,7 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import * as path from "node:path";
 import * as os from "node:os";
+import * as fs from "node:fs";
 import { spawnSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import {
@@ -398,14 +399,39 @@ async function askConfirm(
 
 let autoDenialCount = 0;
 
+// ── Read-before-write state ──────────────────────────────────
+// Tracks normalized paths of files read this session.
+// Populated on `read` tool calls; checked on `write`/`edit`.
+const readPaths = new Set<string>();
+
+/**
+ * Normalize a file path for comparison.
+ * Expands ~, resolves relative paths against cwd.
+ */
+function normalizePath(filePath: string, cwd: string): string {
+    let resolved = filePath;
+    // Expand tilde
+    if (resolved.startsWith("~/")) {
+        resolved = path.join(homeDir, resolved.slice(2));
+    } else if (resolved === "~") {
+        resolved = homeDir;
+    }
+    // Resolve relative paths against cwd
+    if (!path.isAbsolute(resolved)) {
+        resolved = path.resolve(cwd, resolved);
+    }
+    return resolved;
+}
+
 // ── Extension ──────────────────────────────────────────────────
 
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		autoDenialCount = 0;
+		readPaths.clear();
 		ctx.ui.setStatus(
 			"guardrails",
-			`│ ${ctx.ui.theme.bg("customMessageBg", ctx.ui.theme.fg("accent", "guardrails: active"))}`,
+			`│ ${ctx.ui.theme.bg("toolSuccessBg", ctx.ui.theme.fg("success", "guardrails: active"))}`,
 		);
 	});
 
@@ -418,7 +444,7 @@ export default function (pi: ExtensionAPI) {
 				: `guardrails: ${autoDenialCount} auto-block${autoDenialCount !== 1 ? "s" : ""}`;
 		ctx.ui.setStatus(
 			"guardrails",
-			`│ ${ctx.ui.theme.bg("customMessageBg", ctx.ui.theme.fg("accent", label))}`,
+			`│ ${ctx.ui.theme.bg("toolSuccessBg", ctx.ui.theme.fg("success", label))}`,
 		);
 	}
 
@@ -431,11 +457,44 @@ export default function (pi: ExtensionAPI) {
 		) {
 			const filePath = (event.input as { path?: string }).path;
 			if (filePath) {
-				const violations = checkPathTool(
+				// ── Track reads for read-before-write guardrail ──
+				if (event.toolName === "read") {
+					const normalized = normalizePath(filePath, ctx.cwd);
+					readPaths.add(normalized);
+				}
+
+				let violations = checkPathTool(
 					ctx.cwd,
 					filePath,
 					event.toolName as "read" | "write" | "edit",
 				);
+
+				// ── Read-before-write check ──────────────────────
+				// For write/edit: if the target file exists on disk and was
+				// not read first, auto-block with a critical violation.
+				if (event.toolName === "write" || event.toolName === "edit") {
+					const normalized = normalizePath(filePath, ctx.cwd);
+					if (!readPaths.has(normalized)) {
+						try {
+							if (fs.existsSync(normalized)) {
+								const rbwViolation: Violation = {
+									category: "read-before-write",
+									severity: "critical",
+									message: `File '${filePath}' was not read before ${event.toolName} operation. Read it first to avoid blind edits.`,
+								};
+								if (violations) {
+									violations.push(rbwViolation);
+								} else {
+									violations = [rbwViolation];
+								}
+							}
+						} catch (err) {
+							// fs.existsSync threw (e.g., permission denied on parent dir).
+							// Skip this guardrail — the native path checks still apply.
+							console.warn(`[guardrails] existsSync check failed: ${err}`);
+						}
+					}
+				}
 
 				// ── Shell-init content check ─────────────────────
 				// For write operations, check if the new content would remove

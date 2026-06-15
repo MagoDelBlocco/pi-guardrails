@@ -62,6 +62,13 @@ std::vector<Violation> checkShellComposition(const std::string& command) {
             "php -r detected: inline PHP execution bypasses guardrail analysis"});
     }
 
+    // pi CLI (base command with subcommand)
+    static const std::regex pi_re("\\bpi\\s+\\S+");
+    if (wm(command, pi_re)) {
+        violations.push_back({"shell-composition", Severity::CRITICAL,
+            "pi command detected: nested agent invocation bypasses guardrail analysis"});
+    }
+
     // ── eval as standalone command ─────────────────────────────
     // Match eval at start of pipeline segment: beginning of string, or
     // after ; | && || ( but not inside quotes or as a word substring.
