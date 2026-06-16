@@ -286,6 +286,25 @@ describe("shell-composition", () => {
 	it("does not flag pi inside a word", () => {
 		assertNoViolation(check("echo pip install requests"), "shell-composition");
 	});
+	it("does not flag pi as a non-command argument", () => {
+		// "pi" preceded by a space mid-command must not be treated as the
+		// pi CLI — it is only a command when in command position.
+		assertNoViolation(check("echo happy pi day"), "shell-composition");
+	});
+	it("detects pi after a pipe (command position)", () => {
+		assertHasViolation(
+			check("echo x | pi run foo"),
+			"shell-composition",
+			"critical",
+		);
+	});
+	it("detects pi with a leading env assignment", () => {
+		assertHasViolation(
+			check("FOO=bar pi run foo"),
+			"shell-composition",
+			"critical",
+		);
+	});
 
 	// ── eval ───────────────────────────────────────────────────
 	it("detects eval at start of command", () => {
@@ -1268,6 +1287,22 @@ describe("self-disabling (bash commands)", () => {
 	});
 	it("allows mv on non-protected file", () => {
 		assertNoViolation(check("mv /tmp/a /tmp/b"), "self-disabling");
+	});
+
+	// ── Path-boundary (string-prefix must not match) ───────────
+	it("allows rm on a sibling whose name is a string-prefix of a protected dir", () => {
+		// extensionRoot is "<tmpDir>/extension"; "<tmpDir>/extens" is a string
+		// prefix of it but NOT a path ancestor, so it must not be flagged.
+		const sibling = env.extensionRoot.slice(0, -3); // ".../extension" → ".../extens"
+		assertNoViolation(check("rm -rf " + sibling), "self-disabling");
+	});
+	it("still blocks rm -rf on a true ancestor directory", () => {
+		// tmpDir is a real ancestor of the extension and pi config dirs.
+		assertHasViolation(
+			check("rm -rf " + env.tmpDir),
+			"self-disabling",
+			"warning",
+		);
 	});
 });
 

@@ -16,6 +16,10 @@ lib/
 *.d.ts
 *.d.ts.map
 
+# ...but keep the JS test suite (it is source, not a build artifact)
+!tests/*.js
+!tests/**/*.js
+
 # Python
 __pycache__/
 *.py[cod]
@@ -78,6 +82,12 @@ coverage/
 
 # Pi lens cache
 .pi-lens/
+
+# Pi working files (todo scratch, etc.)
+.pi/
+
+# Local agent/editor settings
+.claude/
 
 # Temporary files
 tmp/

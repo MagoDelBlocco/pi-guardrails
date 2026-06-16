@@ -105,7 +105,7 @@ index.ts                          ← TypeScript extension entry point
   │     addon.cpp                 ← NAPI bindings: init, checkPath, checkCommand, checkShellInitContent
   │     rules/
   │       rule.h                  ← Shared types (Violation, Severity) and declarations
-  │       helpers.cpp             ← stripQuotes, splitPipeline, resolveTilde, glob matching
+  │       helpers.cpp             ← blankQuoted, dequote, splitPipeline, resolveTilde, glob matching
   │       shell-composition.cpp   ← Rule A
   │       process-control.cpp     ← Rule B
   │       file-destruction.cpp    ← Rule C
@@ -117,7 +117,8 @@ index.ts                          ← TypeScript extension entry point
   │
   └── tirith (external binary)    ← URL security analysis via `tirith check`
       package.json                ← Extension metadata and pi extension entry
-      tests/guardrails.test.js    ← Comprehensive test suite (node:test)
+      tests/guardrails.test.js    ← Native rule test suite (node:test)
+      tests/index.test.js         ← TypeScript-layer tests (read-before-write, via jiti)
 ```
 
 ### Pipeline Splitting
@@ -130,6 +131,27 @@ The native addon and tirith both return JSON strings:
 
 - `"null"` — no violations
 - `[{ "category": "...", "severity": "critical"|"warning", "message": "..." } ]` — one or more violations
+
+## Known Limitations
+
+Guardrails is a **denylist** of known-dangerous patterns, not a sandbox. It raises
+the cost of an unsafe action and catches the common cases, but a determined or
+adversarial command can still reach execution. Known gaps include:
+
+- **Alternate code execution vectors** not covered by the shell-composition rule:
+  `awk 'BEGIN{system(...)}'`, `find ... -exec`, `xargs`, `make`, `env VAR=v cmd`,
+  `timeout sh -c`, `ssh host cmd`, and runners like `tsx` / `ts-node` / `deno`.
+- **Background separator splitting.** Pipeline splitting handles `;`, `&&`, `||`,
+  and `|`, but a single `&` is intentionally left intact so the process-control
+  rule can detect backgrounding; as a result a second command after a bare `&`
+  is analyzed within the same segment rather than independently.
+- **Static analysis only.** Variable indirection, here-strings, and runtime-built
+  command strings can hide a target path or operator from the pattern matchers.
+- **Tirith degrades open.** If tirith is missing, errors, or returns an
+  unexpected shape, its URL-analysis layer is skipped (a warning is logged) and
+  the native rules still apply.
+
+Treat guardrails as defense-in-depth, not a guarantee.
 
 ## Prerequisites
 
@@ -168,10 +190,14 @@ When guardrails pauses for user confirmation (warning-level violations), it fire
 ## Testing
 
 ```bash
-node --test tests/guardrails.test.js
+node --test 'tests/*.test.js'
 ```
 
-The test suite covers all rule modules with positive cases, negative cases (no false positives), severity levels, edge cases, JSON output format, multi-rule commands, pipeline splitting, and path escape checks.
+`tests/guardrails.test.js` covers all native rule modules with positive cases,
+negative cases (no false positives), severity levels, edge cases, JSON output
+format, multi-rule commands, pipeline splitting, and path escape checks.
+`tests/index.test.js` drives the TypeScript `tool_call` hook (via jiti) to verify
+the session-scoped read-before-write tracking.
 
 ## Installation
 

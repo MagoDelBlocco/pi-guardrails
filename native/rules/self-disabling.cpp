@@ -38,10 +38,16 @@ static bool isProtected(const std::string& resolvedPath) {
         }
     }
     // Check if any protected path is under this path (parent-directory write like rm -rf).
-    for (const auto& prefix : protectedPrefixes) {
-        if (resolvedPath.size() < prefix.size() &&
-            prefix.compare(0, resolvedPath.size(), resolvedPath) == 0) {
-            return true;
+    // Require a path-component boundary so "/home/bog" does not match the protected
+    // "/home/bogdan/.pi" purely as a string prefix.
+    {
+        std::string rpSlash = resolvedPath;
+        if (rpSlash.empty() || rpSlash.back() != '/') rpSlash += '/';
+        for (const auto& prefix : protectedPrefixes) {
+            if (prefix.size() > rpSlash.size() &&
+                prefix.compare(0, rpSlash.size(), rpSlash) == 0) {
+                return true;
+            }
         }
     }
     return false;

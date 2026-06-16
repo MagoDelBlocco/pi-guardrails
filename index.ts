@@ -111,20 +111,35 @@ function checkTirith(command: string): Violation[] | null {
 		// tirith returns exit code 1 on block — that's expected.
 		// Parse stdout for findings regardless of exit code.
 		if (result.stdout) {
+			let parsed: any = null;
 			try {
-				const parsed = JSON.parse(result.stdout);
-				if (parsed.findings && parsed.findings.length > 0) {
-					return parsed.findings.map((f: any) => ({
-						category: f.rule_id,
-						severity:
-							f.severity === "HIGH" || f.severity === "CRITICAL"
-								? "critical"
-								: "warning",
-						message: `${f.title}: ${f.description.split("\n")[0]}`,
-					}));
-				}
+				parsed = JSON.parse(result.stdout);
 			} catch {
-				// not JSON — ignore
+				// stdout wasn't JSON — nothing to map.
+			}
+			// Map defensively: a finding with an unexpected shape (e.g. missing
+			// `description`) must not throw and silently disable the whole layer.
+			if (
+				parsed &&
+				Array.isArray(parsed.findings) &&
+				parsed.findings.length > 0
+			) {
+				return parsed.findings.map((f: any) => {
+					const severity: "critical" | "warning" =
+						f.severity === "HIGH" || f.severity === "CRITICAL"
+							? "critical"
+							: "warning";
+					const title = f.title || f.rule_id || "tirith finding";
+					const desc =
+						typeof f.description === "string"
+							? f.description.split("\n")[0]
+							: "";
+					return {
+						category: f.rule_id || "tirith",
+						severity,
+						message: desc ? `${title}: ${desc}` : title,
+					};
+				});
 			}
 		}
 
@@ -431,7 +446,7 @@ export default function (pi: ExtensionAPI) {
 		readPaths.clear();
 		ctx.ui.setStatus(
 			"guardrails",
-			`│ ${ctx.ui.theme.bg("toolSuccessBg", ctx.ui.theme.fg("success", "guardrails: active"))}`,
+			ctx.ui.theme.bg("toolSuccessBg", ctx.ui.theme.fg("success", "guardrails: active")),
 		);
 	});
 
@@ -444,7 +459,7 @@ export default function (pi: ExtensionAPI) {
 				: `guardrails: ${autoDenialCount} auto-block${autoDenialCount !== 1 ? "s" : ""}`;
 		ctx.ui.setStatus(
 			"guardrails",
-			`│ ${ctx.ui.theme.bg("toolSuccessBg", ctx.ui.theme.fg("success", label))}`,
+			ctx.ui.theme.bg("toolSuccessBg", ctx.ui.theme.fg("success", label)),
 		);
 	}
 
@@ -510,38 +525,11 @@ export default function (pi: ExtensionAPI) {
 						) as string;
 						const contentViolations = parseViolations(contentRaw);
 						if (contentViolations) {
-							if (violations) {
-								violations.push(...contentViolations);
-							} else {
-								// violations was null (no path violations), use content violations
-								// We need to re-check since the if(violations) block below won't run
-								const critical = contentViolations.filter(
-									(v) => v.severity === "critical",
-								);
-								if (critical.length > 0) {
-									autoDenialCount++;
-									updateStatus(ctx);
-									return {
-										block: true,
-										reason: `Guardrail (auto-block): ${formatViolationPrompt(critical)}`,
-									};
-								}
-								const prompt = formatViolationPrompt(contentViolations);
-								notifyUser(
-									"Guardrail: permission needed",
-									contentViolations[0].message,
-								);
-								const allowed = await askConfirm(
-									ctx,
-									`${prompt}\n\nAllow access?`,
-								);
-								if (!allowed) {
-									return {
-										block: true,
-										reason: "Guardrail: access denied by user",
-									};
-								}
-							}
+							// Merge into the violation list; the unified decision block
+							// below handles critical auto-block vs. warning prompt.
+							violations = violations
+								? [...violations, ...contentViolations]
+								: contentViolations;
 						}
 					}
 				}
@@ -563,6 +551,13 @@ export default function (pi: ExtensionAPI) {
 					if (!allowed) {
 						return { block: true, reason: "Guardrail: access denied by user" };
 					}
+				}
+
+				// The write/edit is being allowed (nothing above blocked it).
+				// Record the target so a follow-up edit/write of a file we just
+				// created or modified this session isn't treated as a blind edit.
+				if (event.toolName === "write" || event.toolName === "edit") {
+					readPaths.add(normalizePath(filePath, ctx.cwd));
 				}
 			}
 		}

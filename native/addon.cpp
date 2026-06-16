@@ -44,6 +44,17 @@ static std::string violationsToJson(const std::vector<Violation>& vs) {
     return result;
 }
 
+// Validate that the first `count` args are present and are strings.
+// With NAPI_DISABLE_CPP_EXCEPTIONS, calling As<String>().Utf8Value() on a
+// non-string would be undefined behavior, so guard before reading args.
+static bool argsAreStrings(const Napi::CallbackInfo& info, size_t count) {
+    if (info.Length() < count) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!info[i].IsString()) return false;
+    }
+    return true;
+}
+
 } // anonymous namespace
 
 /*
@@ -52,6 +63,7 @@ static std::string violationsToJson(const std::vector<Violation>& vs) {
  * Called once at extension startup to cache protected paths.
  */
 Napi::Value InitAddon(const Napi::CallbackInfo& info) {
+    if (!argsAreStrings(info, 4)) return info.Env().Undefined();
     std::string extensionRoot = info[0].As<Napi::String>().Utf8Value();
     std::string piConfigDir   = info[1].As<Napi::String>().Utf8Value();
     std::string piInstallDir  = info[2].As<Napi::String>().Utf8Value();
@@ -68,6 +80,7 @@ Napi::Value InitAddon(const Napi::CallbackInfo& info) {
  */
 Napi::String CheckPath(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
+    if (!argsAreStrings(info, 4)) return Napi::String::New(env, "null");
 
     std::string cwd        = info[0].As<Napi::String>().Utf8Value();
     std::string targetPath = info[1].As<Napi::String>().Utf8Value();
@@ -160,6 +173,7 @@ Napi::String CheckPath(const Napi::CallbackInfo& info) {
  */
 Napi::String CheckCommand(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
+    if (!argsAreStrings(info, 3)) return Napi::String::New(env, "null");
 
     std::string command = info[0].As<Napi::String>().Utf8Value();
     std::string homeDir = info[1].As<Napi::String>().Utf8Value();
@@ -202,6 +216,7 @@ Napi::String CheckCommand(const Napi::CallbackInfo& info) {
  */
 Napi::String CheckShellInitContent(const Napi::CallbackInfo& info) {
     Napi::Env env = info.Env();
+    if (!argsAreStrings(info, 4)) return Napi::String::New(env, "null");
 
     std::string targetPath = info[0].As<Napi::String>().Utf8Value();
     std::string newContent = info[1].As<Napi::String>().Utf8Value();
