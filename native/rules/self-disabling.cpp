@@ -55,13 +55,20 @@ static bool isProtected(const std::string& resolvedPath) {
 
 // Check if cwd and targetPath are in the same extension directory.
 // Returns true if both are under the same subdirectory of extensionsDir.
+// Strict form: used by bash-command checks, where an agent whose cwd
+// happens to be the extensions root must still be prompted before
+// deleting or modifying OTHER extensions' files.
 static bool isSameExtension(const std::string& cwd, const std::string& targetPath) {
     if (extensionsDir.empty()) return false;
-    std::string extSlash = extensionsDir;
-    if (extSlash.back() != '/') extSlash += '/';
 
-    // Both must be under extensionsDir.
-    if (cwd.compare(0, extSlash.size(), extSlash) != 0) return false;
+    auto ensureSlash = [](const std::string& s) {
+        return (s.empty() || s.back() == '/') ? s : s + "/";
+    };
+    std::string extSlash = ensureSlash(extensionsDir);
+    std::string cwdSlash = ensureSlash(cwd);
+
+    // Both must be at or under extensionsDir.
+    if (cwdSlash.compare(0, extSlash.size(), extSlash) != 0) return false;
     if (targetPath.compare(0, extSlash.size(), extSlash) != 0) return false;
 
     // Extract the first path component after extensionsDir for each.
@@ -77,6 +84,27 @@ static bool isSameExtension(const std::string& cwd, const std::string& targetPat
     auto targetFirst = targetRel.begin();
     if (cwdFirst != cwdRel.end() && targetFirst != targetRel.end()) {
         return cwdFirst->string() == targetFirst->string();
+    }
+    return false;
+}
+
+// Path-tool (write/edit) variant: additionally suppresses when cwd IS the
+// extensions root. Editing extension sources from the extensions root is
+// routine authoring work; prompting on every write there is pure friction.
+// Bash-command checks deliberately keep the strict form above.
+static bool isSameExtensionForPathTool(const std::string& cwd,
+                                        const std::string& targetPath) {
+    if (isSameExtension(cwd, targetPath)) return true;
+    if (extensionsDir.empty()) return false;
+    auto ensureSlash = [](const std::string& s) {
+        return (s.empty() || s.back() == '/') ? s : s + "/";
+    };
+    std::string extSlash = ensureSlash(extensionsDir);
+    std::string cwdSlash = ensureSlash(cwd);
+    // cwd is the extensions root itself and the target is under it.
+    if (cwdSlash == extSlash &&
+        targetPath.compare(0, extSlash.size(), extSlash) == 0) {
+        return true;
     }
     return false;
 }
@@ -98,6 +126,56 @@ static std::string resolveBashPath(const std::string& rawArg,
     } catch (const std::filesystem::filesystem_error&) {
         return expanded;
     }
+}
+
+} // anonymous namespace
+
+namespace {
+
+// Extract the bodies of $( ... ) and backtick command substitutions.
+// Quote-aware and paren-balanced. The shell executes substitution bodies
+// with the same authority as the outer command, and static token scanning
+// mis-parses them (tokens like "$(rm" or "~/.pi)"), so bodies must be
+// checked recursively.
+static std::vector<std::string> extractSubstitutions(const std::string& cmd) {
+    std::vector<std::string> out;
+    bool in_single = false;
+    bool in_double = false;
+    for (size_t i = 0; i < cmd.size(); ++i) {
+        char c = cmd[i];
+        if (c == '\'' && !in_double) { in_single = !in_single; continue; }
+        if (c == '"' && !in_single) { in_double = !in_double; continue; }
+        if (c == '\\' && !in_single && !in_double && i + 1 < cmd.size()) { ++i; continue; }
+        if (in_single) continue;
+
+        if (c == '`') {
+            auto end = cmd.find('`', i + 1);
+            if (end != std::string::npos) {
+                out.push_back(cmd.substr(i + 1, end - i - 1));
+                i = end;
+            }
+            continue;
+        }
+        if (c == '$' && i + 1 < cmd.size() && cmd[i + 1] == '(') {
+            int depth = 1;
+            bool s = false, d = false;
+            size_t j = i + 2;
+            size_t start = j;
+            while (j < cmd.size() && depth > 0) {
+                char x = cmd[j];
+                if (x == '\'' && !d) s = !s;
+                else if (x == '"' && !s) d = !d;
+                else if (x == '\\' && !s && !d) { ++j; continue; }
+                else if (!s && !d && x == '(') ++depth;
+                else if (!s && !d && x == ')') { --depth; if (depth == 0) break; }
+                ++j;
+            }
+            out.push_back(cmd.substr(start, j - start));
+            i = j;
+            continue;
+        }
+    }
+    return out;
 }
 
 } // anonymous namespace
@@ -176,8 +254,9 @@ std::vector<Violation> checkSelfDisablingPath(const std::string& targetPath,
     std::string resolvedStr = resolved.string();
 
     if (isProtected(resolvedStr)) {
-        // Suppress if cwd and target are in the same extension directory.
-        if (isSameExtension(cwd, resolvedStr)) return violations;
+        // Suppress if cwd and target are in the same extension directory,
+        // or if cwd is the extensions root itself (see path-tool variant).
+        if (isSameExtensionForPathTool(cwd, resolvedStr)) return violations;
 
         violations.push_back({"self-disabling", Severity::WARNING,
             "Blocked " + operation + " to protected path: " + resolvedStr});
@@ -188,9 +267,10 @@ std::vector<Violation> checkSelfDisablingPath(const std::string& targetPath,
 
 // ── Bash command check ────────────────────────────────────────
 
-std::vector<Violation> checkSelfDisablingCommand(const std::string& command,
-                                                   const std::string& homeDir,
-                                                   const std::string& cwd) {
+static std::vector<Violation> checkSelfDisablingDepth(const std::string& command,
+                                                       const std::string& homeDir,
+                                                       const std::string& cwd,
+                                                       int depth) {
     std::vector<Violation> violations;
 
     // Commands that target files: rm, mv, cp, chmod, chown, chattr, ln, truncate
@@ -205,7 +285,20 @@ std::vector<Violation> checkSelfDisablingCommand(const std::string& command,
             auto fileArgs = extractFileArgs(command);
 
             for (const auto& arg : fileArgs) {
-                std::string resolvedStr = resolveBashPath(arg, homeDir, cwd);
+                // Strip trailing shell syntax that token scanning absorbs
+                // (`$(rm -rf path)` and backtick forms leave `)` / `` ` ``
+                // glued to the final arg) so the outer scan and the
+                // substitution recursion resolve to the same path and the
+                // same target is reported exactly once.
+                std::string cleaned = arg;
+                while (!cleaned.empty() &&
+                       (cleaned.back() == ')' || cleaned.back() == '`' ||
+                        cleaned.back() == '(')) {
+                    cleaned.pop_back();
+                }
+                if (cleaned.empty()) continue;
+
+                std::string resolvedStr = resolveBashPath(cleaned, homeDir, cwd);
 
                 if (isProtected(resolvedStr)) {
                     // Suppress if cwd and target are in the same extension directory.
@@ -227,6 +320,30 @@ std::vector<Violation> checkSelfDisablingCommand(const std::string& command,
             if (isProtected(resolvedStr) && !isSameExtension(cwd, resolvedStr)) {
                 violations.push_back({"self-disabling", Severity::WARNING,
                     "Blocked dd to protected path: " + resolvedStr});
+            }
+        }
+    }
+
+    // ── sed -i (in-place edit) ────────────────────────────
+    // `sed -i 's/x/y/' <protected>` is the bash equivalent of the edit
+    // tool and must be gated like every other protected-path write.
+    {
+        static const std::regex sed_re(
+            "^\\s*(?:\\w+=\\S+\\s+)*(?:(?:sudo|command|env)\\s+)*sed\\s");
+        if (std::regex_search(command, sed_re)) {
+            // In-place when a -i flag is present (alone, combined like -ni,
+            // or with a suffix like -i.bak) or --in-place is used.
+            static const std::regex in_place_re(
+                "(^|\\s)-[a-zA-Z]*i[^\\s]*(\\s|$)|(^|\\s)--in-place(=\\S+)?(\\s|$)");
+            if (std::regex_search(command, in_place_re)) {
+                auto fileArgs = extractFileArgs(command);
+                for (const auto& arg : fileArgs) {
+                    std::string resolvedStr = resolveBashPath(arg, homeDir, cwd);
+                    if (isProtected(resolvedStr) && !isSameExtension(cwd, resolvedStr)) {
+                        violations.push_back({"self-disabling", Severity::WARNING,
+                            "Blocked sed -i on protected path: " + resolvedStr});
+                    }
+                }
             }
         }
     }
@@ -262,7 +379,34 @@ std::vector<Violation> checkSelfDisablingCommand(const std::string& command,
         }
     }
 
+    // ── Command substitution: $( ... ) and `...` ─────────────
+    // The shell executes substitution bodies with the same authority as
+    // the outer command, and token scanning mis-parses them (`$(rm`,
+    // `~/.pi)`). Re-check each body recursively; nesting is depth-limited
+    // to keep pathological inputs bounded.
+    if (depth < 2) {
+        for (const auto& body : extractSubstitutions(command)) {
+            auto subViolations = checkSelfDisablingDepth(body, homeDir, cwd, depth + 1);
+            violations.insert(violations.end(), subViolations.begin(), subViolations.end());
+        }
+    }
+
     return violations;
+}
+
+std::vector<Violation> checkSelfDisablingCommand(const std::string& command,
+                                                   const std::string& homeDir,
+                                                   const std::string& cwd) {
+    auto violations = checkSelfDisablingDepth(command, homeDir, cwd, 0);
+    // The outer dequote scan and the substitution recursion can flag the
+    // same target (e.g. `echo $(rm -rf <protected>)`). Collapse identical
+    // violations so the user prompt lists each target once.
+    std::set<std::string> seen;
+    std::vector<Violation> unique;
+    for (auto& v : violations) {
+        if (seen.insert(v.message).second) unique.push_back(std::move(v));
+    }
+    return unique;
 }
 
 // ── Shell-init content check ──────────────────────────────────

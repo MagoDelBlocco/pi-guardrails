@@ -115,3 +115,54 @@ describe("read-before-write (index.ts)", () => {
 		assert.match(result.reason, /read-before-write/);
 	});
 });
+
+// ── Audit purification regressions (index.ts) ─────────────────
+
+describe("audit fix: denied read does not mark file as read", () => {
+	let outerDir, h;
+
+	beforeEach(async () => {
+		outerDir = mkdtempSync(path.join(os.tmpdir(), "guardrails-rbw-"));
+		const subDir = path.join(outerDir, "sub");
+		fs.mkdirSync(subDir, { recursive: true });
+		writeFileSync(path.join(outerDir, "victim.txt"), "never seen");
+		h = makeHarness(subDir); // harness is headless: warnings auto-deny
+		await h.session();
+	});
+
+	it("blocks a blind write after the read was denied", async () => {
+		// Read escapes cwd → warning → headless deny. The file must NOT be
+		// marked as seen by the denied read.
+		const r = await h.tool("read", { path: "../victim.txt" });
+		assert.ok(r && r.block, "read outside cwd should be denied headless");
+		// Absolute write skips the escape check, so only the read-before-write
+		// ledger can stop the clobber.
+		const w = await h.tool("write", {
+			path: path.join(outerDir, "victim.txt"),
+			content: "clobbered",
+		});
+		assert.ok(w && w.block, "blind write after denied read must be blocked");
+		assert.match(w.reason, /read-before-write/);
+	});
+});
+
+describe("audit fix: symlink read marks its real target", () => {
+	let tmpDir, h;
+
+	beforeEach(async () => {
+		tmpDir = mkdtempSync(path.join(os.tmpdir(), "guardrails-sym-"));
+		h = makeHarness(tmpDir);
+		await h.session();
+	});
+
+	it("allows editing the real file after reading a symlink to it", () => {
+		const victim = path.join(tmpDir, "victim.txt");
+		const link = path.join(tmpDir, "link.txt");
+		writeFileSync(victim, "content");
+		fs.symlinkSync(victim, link);
+		return h.tool("read", { path: link }).then(async () => {
+			const e = await h.tool("edit", { path: victim });
+			assert.equal(e, undefined, "real-path edit after symlink read should be allowed");
+		});
+	});
+});

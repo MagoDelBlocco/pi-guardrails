@@ -72,7 +72,26 @@ native.init(
 // ── Parsing ───────────────────────────────────────────────────
 
 function parseViolations(raw: string): Violation[] | null {
-	const parsed = JSON.parse(raw);
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		// The native layer must always emit valid JSON. If it ever does not
+		// (serializer bug, corrupted arg), fail closed: surface a warning
+		// violation so the user is prompted instead of the tool_call handler
+		// throwing an unhandled exception.
+		console.warn(
+			`[guardrails] native check returned invalid JSON: ${raw.slice(0, 200)}`,
+		);
+		return [
+			{
+				category: "guardrails-internal",
+				severity: "warning",
+				message:
+					"Guardrail check returned an unparseable result; review this operation manually.",
+			},
+		];
+	}
 	if (parsed === null) return null;
 	if (Array.isArray(parsed)) return parsed as Violation[];
 	return [parsed as Violation];
@@ -105,8 +124,25 @@ function checkTirith(command: string): Violation[] | null {
 		const result = spawnSync(
 			tirithBinary,
 			["check", "--json", "--non-interactive", command],
-			{ encoding: "utf-8", cwd: homeDir },
+			{
+				encoding: "utf-8",
+				cwd: homeDir,
+				// Never block the agent indefinitely on a hung tirith process.
+				timeout: 10_000,
+				killSignal: "SIGKILL",
+			},
 		);
+
+		// spawnSync reports spawn failures and timeouts via result.error
+		// (ETIMEDOUT after `timeout` ms, ENOENT if the binary vanished).
+		// Degrade like a missing binary: warn and proceed.
+		if (result.error) {
+			const code = (result.error as NodeJS.ErrnoException).code || "";
+			console.warn(
+				`[guardrails] Tirith check ${code === "ETIMEDOUT" ? "timed out after 10s" : `failed (${code || result.error.message})`}; proceeding without tirith analysis`,
+			);
+			return null;
+		}
 
 		// tirith returns exit code 1 on block — that's expected.
 		// Parse stdout for findings regardless of exit code.
@@ -421,7 +457,13 @@ const readPaths = new Set<string>();
 
 /**
  * Normalize a file path for comparison.
- * Expands ~, resolves relative paths against cwd.
+ * Expands ~, resolves relative paths against cwd, then canonicalizes
+ * symlinks with realpathSync so the ledger matches the bytes the tools
+ * actually open. This keeps native checks (weakly_canonical) and the
+ * read-before-write ledger consistent: reading a symlink marks its real
+ * target as read, and vice versa.
+ * If the path (or its parent directory) does not exist yet, falls back
+ * to the lexically resolved path.
  */
 function normalizePath(filePath: string, cwd: string): string {
     let resolved = filePath;
@@ -435,7 +477,17 @@ function normalizePath(filePath: string, cwd: string): string {
     if (!path.isAbsolute(resolved)) {
         resolved = path.resolve(cwd, resolved);
     }
-    return resolved;
+    // Canonicalize symlinks (best-effort: the target may not exist yet).
+    try {
+        return fs.realpathSync(resolved);
+    } catch {
+        // Fall back to canonicalizing the existing parent directory.
+    }
+    try {
+        return path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved));
+    } catch {
+        return resolved;
+    }
 }
 
 // ── Extension ──────────────────────────────────────────────────
@@ -472,12 +524,9 @@ export default function (pi: ExtensionAPI) {
 		) {
 			const filePath = (event.input as { path?: string }).path;
 			if (filePath) {
-				// ── Track reads for read-before-write guardrail ──
-				if (event.toolName === "read") {
-					const normalized = normalizePath(filePath, ctx.cwd);
-					readPaths.add(normalized);
-				}
-
+				// NOTE: the read-before-write ledger is updated only AFTER
+				// the block decision below, so a read that is auto-blocked or
+				// denied by the user never marks the file as "seen".
 				let violations = checkPathTool(
 					ctx.cwd,
 					filePath,
@@ -553,12 +602,12 @@ export default function (pi: ExtensionAPI) {
 					}
 				}
 
-				// The write/edit is being allowed (nothing above blocked it).
+				// The operation is being allowed (nothing above blocked it).
 				// Record the target so a follow-up edit/write of a file we just
-				// created or modified this session isn't treated as a blind edit.
-				if (event.toolName === "write" || event.toolName === "edit") {
-					readPaths.add(normalizePath(filePath, ctx.cwd));
-				}
+				// created, modified, or read this session isn't treated as a
+				// blind edit. Reads are recorded here too — only permitted
+				// reads count as "seen".
+				readPaths.add(normalizePath(filePath, ctx.cwd));
 			}
 		}
 

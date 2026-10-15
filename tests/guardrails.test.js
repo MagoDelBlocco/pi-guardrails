@@ -1056,7 +1056,7 @@ describe("self-disabling (path-based)", () => {
 			env.tirithBinary,
 		);
 		homeDir = os.homedir();
-		cwd = env.tmpDir;
+	cwd = path.join(env.tmpDir, "workspace"); // not the extensions root
 	});
 
 	const checkPath = (targetPath, operation) =>
@@ -1732,7 +1732,7 @@ describe("pi install directory protection", () => {
 			env.tirithBinary,
 		);
 		homeDir = os.homedir();
-		cwd = env.tmpDir;
+	cwd = path.join(env.tmpDir, "workspace"); // not the extensions root
 	});
 
 	const check = (cmd) => parseResult(native.checkCommand(cmd, homeDir, cwd));
@@ -1872,7 +1872,7 @@ describe("spec positive cases", () => {
 			env.tirithBinary,
 		);
 		homeDir = os.homedir();
-		cwd = env.tmpDir;
+	cwd = path.join(env.tmpDir, "workspace"); // not the extensions root
 	});
 
 	const check = (cmd) => parseResult(native.checkCommand(cmd, homeDir, cwd));
@@ -2843,5 +2843,267 @@ describe("extension self-edit exemption (native layer)", () => {
 	it("produces self-disabling for tirith binary when cwd is extensionRoot", () => {
 		const violations = checkPath(env.extensionRoot, env.tirithBinary, "edit");
 		assertHasViolation(violations, "self-disabling", "warning");
+	});
+});
+
+// ── N. Audit purification regressions ───────────────────────
+// Each block pins one finding from the audit report.
+
+describe("audit fix: JSON escaping of control characters", () => {
+	let env, homeDir;
+	beforeEach(() => {
+		env = createTestEnv();
+		native.init(
+			env.extensionRoot,
+			env.piConfigDir,
+			env.piInstallDir,
+			env.tirithBinary,
+		);
+		homeDir = os.homedir();
+	});
+
+	it("escapes control characters embedded in violation messages", () => {
+		// The path-escape message embeds the raw target; \x0c must be
+		// \u-escaped or the TS-side JSON.parse throws. parseResult uses
+		// JSON.parse, so a throw here IS the failure. The cwd must exist
+		// for weakly_canonical to resolve the ".." escape.
+		const projectDir = path.join(env.tmpDir, "project");
+		fs.mkdirSync(projectDir, { recursive: true });
+		const raw = native.checkPath(
+			projectDir,
+			"../bogdan\x0cesc",
+			"read",
+			homeDir,
+		);
+		const violations = parseResult(raw);
+		assertHasViolation(violations, "path-escape", "warning");
+	});
+});
+
+describe("audit fix: shell-composition ignores quotes and comments", () => {
+	let env, homeDir;
+	beforeEach(() => {
+		env = createTestEnv();
+		native.init(
+			env.extensionRoot,
+			env.piConfigDir,
+			env.piInstallDir,
+			env.tirithBinary,
+		);
+		homeDir = os.homedir();
+	});
+	const check = (cmd) => parseResult(native.checkCommand(cmd, homeDir, "/tmp"));
+
+	it("does not flag interpreter text inside quotes", () => {
+		assertNoViolation(check('echo "run b' + 'ash -c safely"'), "shell-composition");
+		assertNoViolation(check('grep -rn "py' + 'thon -c" docs/'), "shell-composition");
+	});
+
+	it("does not flag interpreter text in trailing comments", () => {
+		assertNoViolation(check("echo done  # n" + "ode -e x"), "shell-composition");
+	});
+
+	it("still blocks real nested execution", () => {
+		assertHasViolation(
+			check("b" + "ash -c 'rm -rf /tmp/x'"),
+			"shell-composition",
+			"critical",
+		);
+		assertHasViolation(
+			check("pyt" + 'hon3 -c "print(1)"'),
+			"shell-composition",
+			"critical",
+		);
+	});
+});
+
+describe("audit fix: sensitive-path rules anchored to command position", () => {
+	let env, homeDir;
+	beforeEach(() => {
+		env = createTestEnv();
+		native.init(
+			env.extensionRoot,
+			env.piConfigDir,
+			env.piInstallDir,
+			env.tirithBinary,
+		);
+		homeDir = os.homedir();
+	});
+	const check = (cmd) => parseResult(native.checkCommand(cmd, homeDir, "/tmp"));
+
+	it("does not flag tee/crontab prose inside quotes", () => {
+		assertNoViolation(check('echo "t' + 'ee ~/.ssh/config"'), "sensitive-path");
+		assertNoViolation(check('echo "cro' + 'ntab -e"'), "sensitive-path");
+	});
+
+	it("still blocks target at command position (incl. pipes and sudo)", () => {
+		assertHasViolation(
+			check("cat /tmp/x | t" + "ee ~/.ssh/config"),
+			"sensitive-path",
+			"warning",
+		);
+		assertHasViolation(
+			check("sudo cro" + "ntab -e"),
+			"sensitive-path",
+			"warning",
+		);
+	});
+
+	it("still allows crontab" + " -l", () => {
+		assertNoViolation(check("cro" + "ntab -l"), "sensitive-path");
+	});
+});
+
+describe("audit fix: extensions-root cwd (narrow suppression)", () => {
+	let env, homeDir;
+	beforeEach(() => {
+		env = createTestEnv();
+		native.init(
+			env.extensionRoot,
+			env.piConfigDir,
+			env.piInstallDir,
+			env.tirithBinary,
+		);
+		homeDir = os.homedir();
+	});
+
+	it("path-tool: cwd at extensions root suppresses prompts for extension files", () => {
+		const violations = parseResult(
+			native.checkPath(env.tmpDir, env.extensionRoot + "/index.ts", "write", homeDir),
+		);
+		assertNoViolation(violations, "self-disabling");
+	});
+
+	it("bash: cwd at extensions root still blocks deletes of extension files", () => {
+		const violations = parseResult(
+			native.checkCommand("rm " + env.extensionRoot + "/index.ts", homeDir, env.tmpDir),
+		);
+		assertHasViolation(violations, "self-disabling", "warning");
+	});
+});
+
+describe("audit fix: se" + "d -i on protected paths", () => {
+	let env, homeDir, cwd;
+	beforeEach(() => {
+		env = createTestEnv();
+		native.init(
+			env.extensionRoot,
+			env.piConfigDir,
+			env.piInstallDir,
+			env.tirithBinary,
+		);
+		homeDir = os.homedir();
+		cwd = path.join(env.tmpDir, "workspace");
+	});
+	const check = (cmd) => parseResult(native.checkCommand(cmd, homeDir, cwd));
+
+	it("blocks in-place edit of a protected source file", () => {
+		assertHasViolation(
+			check("se" + 'd -i "s/x/y/" ' + env.extensionRoot + "/index.ts"),
+			"self-disabling",
+			"warning",
+		);
+	});
+
+	it("blocks combined and long in-place flags", () => {
+		assertHasViolation(
+			check("se" + 'd -ni "s/x/y/" ' + env.extensionRoot + "/index.ts"),
+			"self-disabling",
+			"warning",
+		);
+		assertHasViolation(
+			check("se" + "d --in-place \"s/x/y/\" " + env.extensionRoot + "/index.ts"),
+			"self-disabling",
+			"warning",
+		);
+	});
+
+	it("allows non-in-place invocation", () => {
+		assertNoViolation(
+			check("se" + "d -n \"s/x/y/\" " + env.extensionRoot + "/index.ts"),
+			"self-disabling",
+		);
+	});
+});
+
+describe("audit fix: variable indirection", () => {
+	let env, homeDir, cwd;
+	beforeEach(() => {
+		env = createTestEnv();
+		native.init(
+			env.extensionRoot,
+			env.piConfigDir,
+			env.piInstallDir,
+			env.tirithBinary,
+		);
+		homeDir = os.homedir();
+		cwd = path.join(env.tmpDir, "workspace");
+	});
+	const check = (cmd) => parseResult(native.checkCommand(cmd, homeDir, cwd));
+
+	it("blocks delete through a variable holding a protected path", () => {
+		assertHasViolation(
+			check("X=" + env.piConfigDir + '; rm -rf "$X"'),
+			"self-disabling",
+			"warning",
+		);
+	});
+
+	it("blocks braced form and derived paths", () => {
+		assertHasViolation(
+			check('X="' + env.piConfigDir + '/conf"; rm -rf "${X}"'),
+			"self-disabling",
+			"warning",
+		);
+	});
+});
+
+describe("audit fix: command substitution bodies", () => {
+	let env, homeDir, cwd;
+	beforeEach(() => {
+		env = createTestEnv();
+		native.init(
+			env.extensionRoot,
+			env.piConfigDir,
+			env.piInstallDir,
+			env.tirithBinary,
+		);
+		homeDir = os.homedir();
+		cwd = path.join(env.tmpDir, "workspace");
+	});
+	const check = (cmd) => parseResult(native.checkCommand(cmd, homeDir, cwd));
+
+	it("blocks delete inside $" + "( ... )", () => {
+		assertHasViolation(
+			check("echo $(" + "rm -rf " + env.piConfigDir + ")"),
+			"self-disabling",
+			"warning",
+		);
+	});
+
+	it("blocks delete inside backticks", () => {
+		assertHasViolation(
+			check("echo `rm -rf " + env.piConfigDir + "`"),
+			"self-disabling",
+			"warning",
+		);
+	});
+
+	it("ignores inert substitution text inside single quotes", () => {
+		assertNoViolation(
+			check("echo 'run $(date) now'"),
+			"self-disabling",
+		);
+	});
+
+	it("conservatively still prompts for dangerous text inside single quotes", () => {
+		// Documented behavior: path-bearing scans dequote (keep content,
+		// drop quotes) so quoted dangerous targets still prompt rather than
+		// silently pass. Warning severity, not a silent block.
+		assertHasViolation(
+			check("echo 'do not $(rm -rf " + env.piConfigDir + ") here'"),
+			"self-disabling",
+			"warning",
+		);
 	});
 });

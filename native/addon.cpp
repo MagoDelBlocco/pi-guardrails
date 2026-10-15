@@ -1,4 +1,6 @@
 #include <napi.h>
+#include <cstdio>
+#include <map>
 #include <string>
 #include <vector>
 #include <filesystem>
@@ -20,11 +22,21 @@ static std::string violationToJson(const Violation& v) {
     std::string escaped;
     escaped.reserve(v.message.size() + 16);
     for (char c : v.message) {
+        unsigned char u = static_cast<unsigned char>(c);
         if (c == '"')  escaped += "\\\"";
         else if (c == '\\') escaped += "\\\\";
         else if (c == '\n') escaped += "\\n";
         else if (c == '\r') escaped += "\\r";
         else if (c == '\t') escaped += "\\t";
+        else if (u < 0x20) {
+            // JSON forbids raw control characters in string literals.
+            // Messages embed attacker-controlled paths/commands, so any
+            // control char (\f, \x01, ...) must be \u-escaped or the
+            // TS-side JSON.parse throws.
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04x", u);
+            escaped += buf;
+        }
         else escaped += c;
     }
     return "{\"category\":\"" + v.category +
@@ -53,6 +65,101 @@ static bool argsAreStrings(const Napi::CallbackInfo& info, size_t count) {
         if (!info[i].IsString()) return false;
     }
     return true;
+}
+
+// ── Variable-indirection tracking ─────────────────────────
+// `X=$HOME/.pi; rm -rf "$X"` hides a protected path behind a user-defined
+// variable that expandVars never sees. Track literal NAME=value assignments
+// across pipeline segments and substitute recorded variables ($NAME and
+// ${NAME}) into later segments before the rules run.
+
+// Expand recorded user variables in a text fragment.
+static std::string applyUserVars(const std::string& text,
+                                  const std::map<std::string, std::string>& vars) {
+    if (vars.empty()) return text;
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        // Only '$' starts a substitution; everything else passes through.
+        if (text[i] != '$' || i + 1 >= text.size()) {
+            out += text[i];
+            continue;
+        }
+        // ${NAME} form.
+        if (text[i + 1] == '{') {
+            auto close = text.find('}', i + 2);
+            if (close == std::string::npos) {
+                out += text[i];
+                continue;
+            }
+            std::string name = text.substr(i + 2, close - i - 2);
+            auto it = vars.find(name);
+            if (it == vars.end()) {
+                out += text[i];
+                continue;
+            }
+            out += it->second;
+            i = close;
+            continue;
+        }
+        // $NAME form (word chars).
+        size_t end = i + 1;
+        while (end < text.size() &&
+               (std::isalnum(static_cast<unsigned char>(text[end])) ||
+                text[end] == '_')) {
+            ++end;
+        }
+        std::string name = text.substr(i + 1, end - i - 1);
+        auto it = end > i + 1 ? vars.find(name) : vars.end();
+        if (it == vars.end()) {
+            out += text[i];
+            continue;
+        }
+        out += it->second;
+        i = end - 1;
+    }
+    return out;
+}
+
+// Record leading NAME=value literal assignments from a segment. Values are
+// dequoted and expanded (expandVars) so `X="$HOME/.pi"` records a real path.
+static void collectAssignments(const std::string& segment,
+                                std::map<std::string, std::string>& vars,
+                                const std::string& homeDir,
+                                const std::string& cwd) {
+    // Tokenize on whitespace (segments are already split on ; && || |).
+    std::vector<std::string> tokens;
+    {
+        std::string cur;
+        for (char c : segment) {
+            if (std::isspace(static_cast<unsigned char>(c))) {
+                if (!cur.empty()) { tokens.push_back(cur); cur.clear(); }
+            } else {
+                cur += c;
+            }
+        }
+        if (!cur.empty()) tokens.push_back(cur);
+    }
+    for (const auto& tok : tokens) {
+        size_t eq = tok.find('=');
+        if (eq == std::string::npos || eq == 0) return; // stop at first non-assignment
+        char c0 = tok[0];
+        if (!(c0 == '_' || std::isalpha(static_cast<unsigned char>(c0)))) return;
+        bool nameOk = true;
+        for (size_t j = 0; j < eq; ++j) {
+            char c = tok[j];
+            if (!(c == '_' || c == '-' ||
+                  std::isalnum(static_cast<unsigned char>(c)))) { nameOk = false; break; }
+        }
+        if (!nameOk) return;
+        // Dash in a name is not a valid shell var name; bail.
+        if (tok.substr(0, eq).find('-') != std::string::npos) return;
+        std::string name = tok.substr(0, eq);
+        std::string value = dequote(tok.substr(eq + 1));
+        value = expandVars(value, homeDir, cwd);
+        value = resolveTilde(value, homeDir);
+        vars[name] = value;
+    }
 }
 
 } // anonymous namespace
@@ -185,23 +292,31 @@ Napi::String CheckCommand(const Napi::CallbackInfo& info) {
     // `do_stuff && rm /path/to/extension/config` block on segment 2.
     auto segments = splitPipeline(command);
 
+    // Track literal NAME=value assignments across segments and expand
+    // recorded variables in later segments before the rules run, so
+    // `X=$HOME/.pi; rm -rf "$X"` is analyzed against the real path.
+    std::map<std::string, std::string> userVars;
+
     for (const auto& seg : segments) {
-        auto shellViolations = checkShellComposition(seg);
+        std::string expanded = applyUserVars(seg, userVars);
+        collectAssignments(expanded, userVars, homeDir, cwd);
+
+        auto shellViolations = checkShellComposition(expanded);
         all.insert(all.end(), shellViolations.begin(), shellViolations.end());
 
-        auto processViolations = checkProcessControl(seg);
+        auto processViolations = checkProcessControl(expanded);
         all.insert(all.end(), processViolations.begin(), processViolations.end());
 
-        auto destroyViolations = checkFileDestruction(seg);
+        auto destroyViolations = checkFileDestruction(expanded);
         all.insert(all.end(), destroyViolations.begin(), destroyViolations.end());
 
-        auto pkgViolations = checkPackageManager(seg);
+        auto pkgViolations = checkPackageManager(expanded);
         all.insert(all.end(), pkgViolations.begin(), pkgViolations.end());
 
-        auto sensitiveViolations = checkSensitivePaths(seg, homeDir, cwd);
+        auto sensitiveViolations = checkSensitivePaths(expanded, homeDir, cwd);
         all.insert(all.end(), sensitiveViolations.begin(), sensitiveViolations.end());
 
-        auto selfViolations = checkSelfDisablingCommand(seg, homeDir, cwd);
+        auto selfViolations = checkSelfDisablingCommand(expanded, homeDir, cwd);
         all.insert(all.end(), selfViolations.begin(), selfViolations.end());
     }
 

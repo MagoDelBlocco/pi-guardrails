@@ -96,9 +96,14 @@ std::vector<Violation> checkSensitivePaths(const std::string& command,
 
     // ── tee / tee -a targets ──────────────────────────────────
     {
-        // Use dequoted form so paths inside quotes are visible.
+        // Use dequoted form so paths inside quotes are visible. Anchor to
+        // command position (after optional env assignments and common
+        // prefix commands) so prose like `echo "tee ~/.ssh/config"` does
+        // not fire — splitPipeline already puts `tee` at segment start in
+        // real uses like `cat x | tee ~/.ssh/config`.
         std::string processed = dequote(command);
-        static const std::regex tee_re("\\btee\\s+(?:-a\\s+)?(\\S+)");
+        static const std::regex tee_re(
+            "^\\s*(?:\\w+=\\S+\\s+)*(?:(?:sudo|command|env)\\s+)*tee\\s+(?:-a\\s+)?(\\S+)");
         std::smatch m;
         if (std::regex_search(processed, m, tee_re)) {
             std::string target = m[1].str();
@@ -154,7 +159,8 @@ std::vector<Violation> checkSensitivePaths(const std::string& command,
 
             // Look for tee path <<EOF form
             {
-                static const std::regex tee_heredoc_re("\\btee\\s+(?:-a\\s+)?(\\S+)\\s+<<");
+                static const std::regex tee_heredoc_re(
+                    "^\\s*(?:\\w+=\\S+\\s+)*(?:(?:sudo|command|env)\\s+)*tee\\s+(?:-a\\s+)?(\\S+)\\s+<<");
                 std::smatch m;
                 if (std::regex_search(processed, m, tee_heredoc_re)) {
                     std::string target = m[1].str();
@@ -181,11 +187,16 @@ std::vector<Violation> checkSensitivePaths(const std::string& command,
     }
 
     // ── crontab (allow only -l/--list; warn on -e, -, file arg, -r) ──
+    // Anchored to command position (after optional env assignments and
+    // common prefix commands) so quoted prose like `echo "crontab -e"`
+    // is not flagged.
     {
-        static const std::regex crontab_re("\\bcrontab\\b");
+        static const std::regex crontab_re(
+            "^\\s*(?:\\w+=\\S+\\s+)*(?:(?:sudo|command|env)\\s+)*crontab\\b");
         if (std::regex_search(command, crontab_re)) {
             // Allow crontab -l and crontab --list only
-            static const std::regex crontab_l("\\bcrontab\\s+(-l|--list)\\b");
+            static const std::regex crontab_l(
+                "^\\s*(?:\\w+=\\S+\\s+)*(?:(?:sudo|command|env)\\s+)*crontab\\s+(-l|--list)\\b");
             if (!std::regex_search(command, crontab_l)) {
                 violations.push_back({"sensitive-path", Severity::WARNING,
                     "crontab modification detected: can install persistent cron jobs"});
@@ -196,7 +207,8 @@ std::vector<Violation> checkSensitivePaths(const std::string& command,
     // ── systemctl --user enable/start/--now ────────────────────
     // Match either order: --user before or after the verb.
     {
-        bool has_systemctl = std::regex_search(command, std::regex("\\bsystemctl\\b"));
+        bool has_systemctl = std::regex_search(command,
+            std::regex("^\\s*(?:\\w+=\\S+\\s+)*(?:(?:sudo|command|env)\\s+)*systemctl\\b"));
         bool has_user     = std::regex_search(command, std::regex("(^|\\s)(--user|--global)(\\s|$)"));
         bool has_verb     = std::regex_search(command, std::regex("(^|\\s)(enable|start)(\\s|$)|(^|\\s)--now(\\s|$)"));
         if (has_systemctl && has_user && has_verb) {
@@ -207,7 +219,8 @@ std::vector<Violation> checkSensitivePaths(const std::string& command,
 
     // ── launchctl load/bootstrap (macOS forward-compat) ────────
     {
-        static const std::regex launchctl_re("\\blaunchctl\\s+(load|bootstrap)\\b");
+        static const std::regex launchctl_re(
+            "^\\s*(?:\\w+=\\S+\\s+)*(?:(?:sudo|command|env)\\s+)*launchctl\\s+(load|bootstrap)\\b");
         if (std::regex_search(command, launchctl_re)) {
             violations.push_back({"sensitive-path", Severity::WARNING,
                 "launchctl load/bootstrap detected: can install persistent macOS services"});
