@@ -1,5 +1,6 @@
 #include <napi.h>
 #include <cstdio>
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -154,6 +155,99 @@ static void collectAssignments(const std::string& segment,
     }
 }
 
+// Exempt inspection commands, never arbitrary aliases or config overrides.
+static bool readOnlyGit(const std::vector<std::string>& words) {
+    size_t sub = 1;
+    while (sub < words.size() && words[sub].rfind("-", 0) == 0) {
+        const auto& opt = words[sub++];
+        if (opt == "--version") return sub == words.size();
+        if (opt == "-C" || opt == "--git-dir" || opt == "--work-tree") {
+            if (sub == words.size()) return false;
+            ++sub;
+        } else if (opt != "--no-pager" && opt != "-P" && opt != "--no-optional-locks" &&
+                   opt != "--literal-pathspecs" && opt != "--no-lazy-fetch" && opt != "--bare" &&
+                   opt.rfind("--git-dir=", 0) != 0 && opt.rfind("--work-tree=", 0) != 0) return false;
+    }
+    if (sub == words.size()) return true; // bare git prints usage
+    const auto& cmd = words[sub++];
+    // Options that run helper programs or write outside stdout, under any command.
+    static const std::vector<std::string> unsafeOptions = {
+        "--output", "--ext-diff", "--textconv", "--filters", "--open-files-in-pager", "--help"
+    };
+    // Options that are only hazardous for one subcommand; ls-remote runs
+    // --upload-pack locally for local repositories and --push deletes remote refs.
+    static const std::map<std::string, std::vector<std::string>> unsafeByCommand = {
+        {"ls-remote", {"--upload-pack", "--push", "--update-head-ok"}},
+    };
+    for (size_t i = sub; i < words.size() && words[i] != "--"; ++i) {
+        const auto opt = words[i].substr(0, words[i].find('='));
+        // Git accepts abbreviated long options; these can write files or run helpers.
+        const bool abbreviated = opt.size() > 2 && opt.rfind("--", 0) == 0;
+        for (const std::string& unsafe : unsafeOptions)
+            if (abbreviated && unsafe.rfind(opt, 0) == 0) return false;
+        if (abbreviated) {
+            const auto it = unsafeByCommand.find(cmd);
+            if (it != unsafeByCommand.end() &&
+                std::any_of(it->second.begin(), it->second.end(),
+                    [&](const std::string& unsafe) { return unsafe.rfind(opt, 0) == 0; })) return false;
+        }
+        if (cmd == "grep" && opt.size() > 1 && opt[0] == '-' && opt[1] != '-' && opt.find('O') != std::string::npos) return false;
+    }
+    static const std::set<std::string> inspection = {
+        "status", "diff", "log", "show", "shortlog", "blame", "annotate", "grep",
+        "ls-files", "ls-tree", "ls-remote", "rev-parse", "rev-list", "show-ref",
+        "for-each-ref", "merge-base", "cat-file", "diff-files", "diff-index", "diff-tree",
+        "name-rev", "describe", "count-objects", "check-ignore", "check-attr", "check-mailmap"
+    };
+    if (inspection.count(cmd)) return true;
+    if (cmd == "branch" || cmd == "tag") {
+        bool list = false, positional = false;
+        for (size_t i = sub; i < words.size(); ++i) {
+            const auto& arg = words[i];
+            const auto opt = arg.substr(0, arg.find('='));
+            if (arg == "--") { positional |= i + 1 < words.size(); break; }
+            if (arg.empty() || arg[0] != '-') { positional = true; continue; }
+            if (opt == "--list" || opt == "-l") list = true;
+            else if (opt == "--contains" || opt == "--no-contains" || opt == "--merged" ||
+                     opt == "--no-merged" || opt == "--points-at") list = true;
+            else if (opt == "--format" || opt == "--sort") {
+                if (arg.find('=') == std::string::npos && ++i == words.size()) return false;
+            } else if (opt == "--color" || opt == "--no-color" || opt == "--column" ||
+                       opt == "--no-column" || opt == "--ignore-case") {}
+            else if (cmd == "branch" && (opt == "--all" || opt == "--remotes" ||
+                     opt == "--verbose" || opt == "--show-current" ||
+                     (arg.size() > 1 && arg[1] != '-' && arg.find_first_not_of("alrv", 1) == std::string::npos))) {
+                if (arg.find('l') != std::string::npos) list = true;
+            } else if (cmd == "tag" && arg.rfind("-n", 0) == 0 && arg.find_first_not_of("0123456789", 2) == std::string::npos) {}
+            else return false;
+        }
+        return list || !positional;
+    }
+    const auto action = sub < words.size() ? words[sub] : "";
+    if (cmd == "stash") return action == "list" || action == "show";
+    if (cmd == "worktree") return action == "list";
+    if (cmd == "reflog") return action.empty() || action == "show" || action == "exists";
+    if (cmd == "remote") return action.empty() ||
+        ((action == "-v" || action == "--verbose") && sub + 1 == words.size()) ||
+        action == "get-url" || action == "show";
+    if (cmd == "config") {
+        while (sub < words.size()) {
+            const auto& opt = words[sub];
+            if (opt == "--global" || opt == "--local" || opt == "--system" || opt == "--worktree" ||
+                opt == "--includes" || opt == "--no-includes") ++sub;
+            else if (opt == "--file" || opt == "-f" || opt == "--blob") sub += 2;
+            else break;
+        }
+        if (sub >= words.size()) return false;
+        const auto& mode = words[sub];
+        if (sub + 1 == words.size() && !mode.empty() && mode[0] != '-')
+            return mode != "edit" && mode != "set" && mode != "unset" && mode != "rename-section" && mode != "remove-section";
+        return mode == "get" || mode == "list" || mode == "--get" || mode == "--get-all" ||
+            mode == "--get-regexp" || mode == "--get-urlmatch" || mode == "--list" || mode == "-l";
+    }
+    return false;
+}
+
 // Keep possible working directories across conditional/pipeline branches. This
 // is conservative: a failed cd must not hide a later write in the original cwd.
 static std::vector<Violation> analyzeCommand(const std::string& command,
@@ -169,7 +263,7 @@ static std::vector<Violation> analyzeCommand(const std::string& command,
         collectAssignments(expanded, vars, home, cwd);
         const auto words = commandWords(expanded);
         const auto name = words.empty() ? "" : std::filesystem::path(words[0]).filename().string();
-        if (name == "git") append({{"git", Severity::WARNING,
+        if (name == "git" && !readOnlyGit(words)) append({{"git", Severity::WARNING,
             "Git command requires approval: " + expanded}});
         append(checkShellComposition(expanded));
         append(checkProcessControl(expanded));

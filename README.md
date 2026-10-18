@@ -86,8 +86,14 @@ Detects relative paths that use `..` to traverse outside the current working dir
 
 ### H. Git (Warning)
 
-Every recognized `git` invocation requires approval, including read-only commands
-such as `git status`, `git diff`, and `git log`. This includes quoted executables,
+Git mutations and unknown subcommands require approval. Inspection commands such
+as `status`, `diff`, `log`, `show`, `blame`, `grep`, and `ls-files` are exempt, as
+are listing/query forms of `branch`, `tag`, `config`, `remote`, `stash`, `worktree`,
+and `reflog`. Config overrides (`-c`), explicit helper execution, and output-to-file
+options still require approval, as do options that launch another program: `--help`
+(man page), `git grep -O`, and `git ls-remote --upload-pack`, `--push`, or
+`--update-head-ok`. Abbreviated long options are matched by prefix, so `--out`
+cannot slip past `--output`. Classification handles quoted executables,
 absolute executable paths, common wrappers (`sudo`, `env`, `command`), pipelines,
 and command substitutions. Comments, quoted examples, and literal heredoc text
 are not treated as Git invocations. Without an interactive UI, warnings are denied.

@@ -248,18 +248,19 @@ describe("security regressions (Pi hook)", () => {
 	});
 
 	it("Git requires approval, respects denial, and fails closed headless", async () => {
-		assert.equal((await h.tool("bash", { command: "git status" }))?.block, true);
+		assert.equal(await h.tool("bash", { command: "git status" }), undefined);
+		assert.equal((await h.tool("bash", { command: "git add file" }))?.block, true);
 		h.ctx.hasUI = true;
 		let answer = false, prompts = 0;
 		h.ctx.ui.confirm = async (_title, message) => {
 			assert.match(message, /\[WARNING\] git:/);
-			assert.match(message, /git status/);
+			assert.match(message, /git add file/);
 			prompts++;
 			return answer;
 		};
-		assert.equal((await h.tool("bash", { command: "git status" }))?.block, true);
+		assert.equal((await h.tool("bash", { command: "git add file" }))?.block, true);
 		answer = true;
-		assert.equal(await h.tool("bash", { command: "git status" }), undefined);
+		assert.equal(await h.tool("bash", { command: "git add file" }), undefined);
 		assert.equal(prompts, 2);
 	});
 

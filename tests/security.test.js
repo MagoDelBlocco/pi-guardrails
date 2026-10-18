@@ -23,24 +23,49 @@ const absent = (vs, category) => assert.ok(!vs.some(v => v.category === category
 
 describe("git approval", () => {
 	for (const cmd of [
-		"git", "git status", "git diff", "git commit -m change", "git push", "git reset --hard",
-		"'git' status", "g\"it\" status", "/usr/bin/git status", "git -C /tmp status",
-		"GIT_DIR=/tmp/repo git status", "env GIT_DIR=/tmp/repo git status",
-		"sudo -u somebody git status", "command -- git status", "echo ok; git status",
-		"sudo --user somebody git status", "timeout 5 git status", "nice -n 5 git status",
-		"timeout --signal TERM 5 /usr/bin/git diff", "stdbuf -o L git log",
-		"echo ok\ngit status", "echo ok && git status", "false || git status",
-		"echo ok | git status", "echo ok & git status", "(git status)",
-		"if git status; then echo ok; fi", "if true; then git status; fi",
-		'echo "$(git status)"', 'echo "`git status`"', 'echo "$(echo "$(git status)")"',
-		"G=git; $G status", "cat <<'EOF'\nexample\nEOF\ngit status",
-		"cat <<EOF\n$(git status)\nEOF", "cat <<EOF\n'$(git status)'\nEOF",
+		"git", "git --version", "git status --short", "git diff --stat", "git diff --cached",
+		"git log --oneline -5", "git show HEAD", "git shortlog", "git blame file", "git grep needle",
+		"git ls-files", "git ls-tree HEAD", "git ls-remote origin", "git rev-parse HEAD", "git rev-list HEAD",
+		"git show-ref", "git for-each-ref", "git merge-base HEAD main", "git cat-file -p HEAD",
+		"git describe --tags", "git branch", "git branch -avv", "git branch --show-current",
+		"git branch --list 'feature/*'", "git branch --contains HEAD", "git tag", "git tag -l 'v*'",
+		"git config --get user.name", "git config --global --list", "git config user.name",
+		"git config get user.name", "git config list", "git remote -v", "git remote get-url origin",
+		"git stash list", "git stash show", "git worktree list --porcelain", "git reflog show",
+		"git -C /tmp --no-pager diff", "git --git-dir=/tmp/repo --work-tree /tmp status",
+		"'git' status", "sudo git status", "echo ok && git diff", 'echo "$(git rev-parse HEAD)"',
+	]) it(`allows inspection: ${JSON.stringify(cmd)}`, () => absent(check(cmd), "git"));
+	for (const cmd of [
+		"git branch new", "git branch -D old", "git branch --list -d old", "git branch -m old new",
+		"git tag v1", "git tag --list -d v1", "git config user.name changed", "git config set user.name changed",
+		"git config --global --unset user.name", "git remote add origin url", "git stash", "git stash pop",
+		"git worktree prune", "git reflog expire --all", "git fetch", "git pull", "git checkout main",
+		"git diff --output=/tmp/result", "git log --output /tmp/result", "git diff --out=/tmp/result",
+		"git diff --ext-diff", "git cat-file --filters HEAD:file", "git grep -Ovim needle",
+		"git ls-remote --upload-pack=/tmp/evil /repo", "git ls-remote --push origin :refs/heads/main",
+		"git ls-remote --update-head-ok /repo", "git log --help", "git diff --hel=1",
+		"git -c alias.inspect='!echo command' inspect", "git -c core.fsmonitor=helper status",
+		"git custom-alias", "git status && git push", 'echo "$(git push)"',
+	]) it(`retains approval: ${JSON.stringify(cmd)}`, () => has(check(cmd), "git"));
+	for (const cmd of [
+		"git add file", "git commit -m change", "git push", "git reset --hard",
+		"'git' add file", "g\"it\" add file", "/usr/bin/git add file", "git -C /tmp add file",
+		"GIT_DIR=/tmp/repo git add file", "env GIT_DIR=/tmp/repo git add file",
+		"sudo -u somebody git add file", "command -- git add file", "echo ok; git add file",
+		"sudo --user somebody git add file", "timeout 5 git add file", "nice -n 5 git add file",
+		"timeout --signal TERM 5 /usr/bin/git commit -m change", "stdbuf -o L git push",
+		"echo ok\ngit add file", "echo ok && git add file", "false || git add file",
+		"echo ok | git add file", "echo ok & git add file", "(git add file)",
+		"if git add file; then echo ok; fi", "if true; then git add file; fi",
+		'echo "$(git add file)"', 'echo "`git add file`"', 'echo "$(echo "$(git add file)")"',
+		"G=git; $G push", "cat <<'EOF'\nexample\nEOF\ngit add file",
+		"cat <<EOF\n$(git add file)\nEOF", "cat <<EOF\n'$(git add file)'\nEOF",
 	]) it(`requires approval: ${JSON.stringify(cmd)}`, () => has(check(cmd), "git"));
 	for (const cmd of [
-		'echo "git status"', "printf '%s' git", "echo git status", "which git", "command -v git",
-		"gitk", "echo .git/config", "# git status", "echo ok # ; git status",
-		"cat <<'EOF'\ngit status\nEOF", "echo '$(git status)'", 'echo "\\$(git status)"',
-		"cat <<'EOF'\n$(git status)\nEOF", "cat <<EOF\ngit status\nEOF",
+		'echo "git add file"', "printf '%s' git", "echo git add file", "which git", "command -v git",
+		"gitk", "echo .git/config", "# git add file", "echo ok # ; git add file",
+		"cat <<'EOF'\ngit add file\nEOF", "echo '$(git add file)'", 'echo "\\$(git add file)"',
+		"cat <<'EOF'\n$(git add file)\nEOF", "cat <<EOF\ngit add file\nEOF",
 	]) it(`ignores data: ${JSON.stringify(cmd)}`, () => absent(check(cmd), "git"));
 });
 
