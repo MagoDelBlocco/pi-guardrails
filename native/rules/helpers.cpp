@@ -5,7 +5,7 @@
 
 // ── blankQuoted ───────────────────────────────────────────────
 // Remove both quote characters AND their content.
-// Use for payload-agnostic rules (shell-composition, process-control).
+// Used by the legacy process-control and file-destruction scans.
 //   echo "a & b"  →  echo 
 std::string blankQuoted(const std::string& cmd) {
     std::string out;
@@ -82,12 +82,11 @@ std::string expandVars(const std::string& input,
     char* envUser = std::getenv("USER");
     char* envXdgConfig = std::getenv("XDG_CONFIG_HOME");
     char* envXdgData = std::getenv("XDG_DATA_HOME");
-    char* envPwd = std::getenv("PWD");
 
     std::string userVal = envUser ? envUser : "";
     std::string xdgConfigVal = envXdgConfig ? envXdgConfig : (homeDir + "/.config");
     std::string xdgDataVal = envXdgData ? envXdgData : (homeDir + "/.local/share");
-    std::string pwdVal = envPwd ? envPwd : cwd;
+    std::string pwdVal = cwd;
 
     VarEntry vars[] = {
         {"HOME", homeDir},
@@ -244,106 +243,24 @@ std::string resolveTilde(const std::string& path, const std::string& home) {
 
 // ── extractRedirectTargets ────────────────────────────────────
 // Extract redirect targets from a command segment.
-// Only extracts > and >> operators that are OUTSIDE quotes.
-// The target path after the operator is dequoted (quotes removed, content kept).
+// Operators and target words come from the shared quote-aware tokenizer.
 
 std::vector<std::string> extractRedirectTargets(const std::string& cmd) {
     std::vector<std::string> targets;
-
-    // Step 1: Find positions of > operators that are OUTSIDE quotes.
-    // We walk the raw command tracking quote state.
-    struct RedirectOp {
-        size_t pos;       // position of > in original string
-        bool isDouble;    // true for >>
-    };
-    std::vector<RedirectOp> ops;
-
-    {
-        bool in_single = false;
-        bool in_double = false;
-        for (size_t i = 0; i < cmd.size(); ++i) {
-            char c = cmd[i];
-
-            if (c == '\'' && !in_double) {
-                in_single = !in_single;
-                continue;
-            }
-            if (c == '"' && !in_single) {
-                in_double = !in_double;
-                continue;
-            }
-            if (c == '\\' && !in_single && !in_double && i + 1 < cmd.size()) {
-                ++i; // skip escaped char
-                continue;
-            }
-
-            // Only look for > outside quotes
-            if (!in_single && !in_double && c == '>') {
-                // If prev char is also >, this is the second > of a >> sequence
-                // that we already decided to skip (e.g., 2>>). Pass through.
-                if (i > 0 && cmd[i - 1] == '>') continue;
-
-                // Skip if preceded by a digit (numeric fd redirect: 2>, 1>>)
-                if (i > 0 && std::isdigit(static_cast<unsigned char>(cmd[i - 1]))) continue;
-                // Skip if preceded by & (combined redirect: &>, &>>)
-                if (i > 0 && cmd[i - 1] == '&') continue;
-                // Skip if followed by & (fd dup: >&)
-                if (i + 1 < cmd.size() && cmd[i + 1] == '&') continue;
-                // Skip process substitution: >(...)
-                if (i + 1 < cmd.size() && cmd[i + 1] == '(') continue;
-                // Skip clobber-override: >|
-                if (i + 1 < cmd.size() && cmd[i + 1] == '|') continue;
-
-                bool isDouble = (i + 1 < cmd.size() && cmd[i + 1] == '>');
-                ops.push_back({i, isDouble});
-            }
+    const auto tokens = shellTokens(cmd);
+    for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+        const auto& op = tokens[i];
+        if (!op.op || tokens[i + 1].op) continue;
+        if (op.text == ">" || op.text == ">>" || op.text == ">|" ||
+            op.text == "&>" || op.text == "&>>") {
+            targets.push_back(tokens[i + 1].text);
+        } else if (op.text == ">&") {
+            // >&file redirects both streams; >&1 and >&- manipulate fds.
+            const auto& target = tokens[i + 1].text;
+            if (target != "-" && !std::all_of(target.begin(), target.end(),
+                [](unsigned char c) { return std::isdigit(c); })) targets.push_back(target);
         }
     }
-
-    // Step 2: For each redirect op, extract the target token after it.
-    // Dequote the target so paths like "$HOME/.bashrc" become $HOME/.bashrc.
-    for (const auto& op : ops) {
-        size_t targetStart = op.pos + (op.isDouble ? 2 : 1);
-
-        // Skip whitespace after the operator
-        while (targetStart < cmd.size() && std::isspace(static_cast<unsigned char>(cmd[targetStart]))) {
-            ++targetStart;
-        }
-
-        if (targetStart >= cmd.size()) continue;
-
-        // Extract the target token (up to next whitespace or pipe/semicolon)
-        size_t targetEnd = targetStart;
-        while (targetEnd < cmd.size() &&
-               !std::isspace(static_cast<unsigned char>(cmd[targetEnd])) &&
-               cmd[targetEnd] != '|' && cmd[targetEnd] != ';' &&
-               cmd[targetEnd] != '&') {
-            ++targetEnd;
-        }
-
-        std::string rawTarget = cmd.substr(targetStart, targetEnd - targetStart);
-
-        // Dequote the target: remove quotes but keep content.
-        std::string target;
-        {
-            bool in_sq = false, in_dq = false;
-            for (size_t i = 0; i < rawTarget.size(); ++i) {
-                char c = rawTarget[i];
-                if (c == '\'' && !in_dq) { in_sq = !in_sq; continue; }
-                if (c == '"' && !in_sq) { in_dq = !in_dq; continue; }
-                if (c == '\\' && !in_sq && !in_dq && i + 1 < rawTarget.size()) {
-                    ++i; target += rawTarget[i]; continue;
-                }
-                target += c;
-            }
-        }
-
-        // Skip numeric-fd forms
-        if (!target.empty() && std::isdigit(static_cast<unsigned char>(target[0]))) continue;
-
-        targets.push_back(target);
-    }
-
     return targets;
 }
 
@@ -417,67 +334,22 @@ std::vector<std::string> extractFileArgs(const std::string& cmd) {
 }
 
 // ── splitPipeline ─────────────────────────────────────────────
-// Split a command into pipeline segments on ; && || |
-// Each segment is trimmed and non-empty.
+// Split on ; && || | & and newlines. Heredoc payloads are skipped.
 std::vector<std::string> splitPipeline(const std::string& cmd) {
     std::vector<std::string> segments;
-    std::string cur;
-    bool in_single = false;
-    bool in_double = false;
-
-    for (size_t i = 0; i < cmd.size(); ++i) {
-        char c = cmd[i];
-
-        // Track quotes to avoid splitting inside strings.
-        if (c == '\'' && !in_double) {
-            in_single = !in_single;
-            cur += c;
-            continue;
+    size_t start = 0;
+    for (const auto& token : shellTokens(cmd)) {
+        if (!token.op) continue;
+        if (token.text == ";" || token.text == "&&" || token.text == "||" ||
+            token.text == "|" || token.text == "&" || token.text == "\n") {
+            // Retain a bare & for the background-process rule.
+            auto end = token.text == "&" || (token.text == "\n" && token.end > token.start + 1)
+                ? token.end : token.start;
+            if (end > start) segments.push_back(cmd.substr(start, end - start));
+            start = token.end;
         }
-        if (c == '"' && !in_single) {
-            in_double = !in_double;
-            cur += c;
-            continue;
-        }
-        if (c == '\\' && !in_single && !in_double && i + 1 < cmd.size()) {
-            cur += c;
-            ++i;
-            cur += cmd[i];
-            continue;
-        }
-
-        // Split on ; and ||
-        if (!in_single && !in_double && c == ';') {
-            segments.push_back(cur);
-            cur.clear();
-            continue;
-        }
-        if (!in_single && !in_double && c == '|' &&
-            i + 1 < cmd.size() && cmd[i + 1] == '|') {
-            segments.push_back(cur);
-            cur.clear();
-            ++i; // skip second |
-            continue;
-        }
-        if (!in_single && !in_double && c == '&' &&
-            i + 1 < cmd.size() && cmd[i + 1] == '&') {
-            segments.push_back(cur);
-            cur.clear();
-            ++i; // skip second &
-            continue;
-        }
-        // Split on single | (pipe) — but not ||
-        if (!in_single && !in_double && c == '|' &&
-            (i + 1 >= cmd.size() || cmd[i + 1] != '|')) {
-            segments.push_back(cur);
-            cur.clear();
-            continue;
-        }
-
-        cur += c;
     }
-    if (!cur.empty()) segments.push_back(cur);
-
+    if (start < cmd.size()) segments.push_back(cmd.substr(start));
     return segments;
 }
 
@@ -533,5 +405,16 @@ bool matchesSensitivePattern(const std::filesystem::path& resolved,
                               const std::string& home) {
     std::string pat = expandPatternTilde(pattern, home);
     std::string resolvedStr = resolved.string();
-    return globMatch(resolvedStr, pat, 0, 0);
+    if (globMatch(resolvedStr, pat, 0, 0)) return true;
+    // A sensitive file/directory may itself be a symlink (dotfiles, SSH).
+    // Canonicalize the literal prefix without interpreting glob characters.
+    auto wildcard = pat.find_first_of("*?");
+    auto prefixEnd = wildcard == std::string::npos ? pat.size() : pat.rfind('/', wildcard);
+    if (prefixEnd == std::string::npos || prefixEnd == 0) return false;
+    try {
+        auto canonical = std::filesystem::weakly_canonical(pat.substr(0, prefixEnd)).string();
+        return globMatch(resolvedStr, canonical + pat.substr(prefixEnd), 0, 0);
+    } catch (const std::filesystem::filesystem_error&) {
+        return false;
+    }
 }

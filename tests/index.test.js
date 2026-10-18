@@ -14,6 +14,7 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import * as childProcess from "node:child_process";
 
 const require = createRequire(import.meta.url);
 
@@ -23,7 +24,7 @@ const extensionFactory = jiti("../index.ts");
 
 // ── Fake pi / ctx harness ────────────────────────────────────────
 
-function makeHarness(cwd) {
+function makeHarness(cwd, ui = {}) {
 	const handlers = {};
 	const pi = {
 		on(event, handler) {
@@ -47,6 +48,7 @@ function makeHarness(cwd) {
 			confirm: async () => false,
 		},
 	};
+	Object.assign(ctx, ui);
 
 	return {
 		async session() {
@@ -55,6 +57,10 @@ function makeHarness(cwd) {
 		async tool(toolName, input) {
 			return handlers.tool_call({ toolName, input }, ctx);
 		},
+		async result(toolName, input, isError = false) {
+			await handlers.tool_result({ toolName, input, isError }, ctx);
+		},
+		ctx,
 	};
 }
 
@@ -83,6 +89,7 @@ describe("read-before-write (index.ts)", () => {
 		const w = await h.tool("write", { path: p, content: "v1" });
 		assert.equal(w, undefined, "write of a new file should be allowed");
 		writeFileSync(p, "v1"); // ...then pi executes the write, so it now exists.
+		await h.result("write", { path: p });
 		// A follow-up edit must NOT be treated as a blind edit, because the
 		// write recorded the path this session.
 		const e = await h.tool("edit", { path: p });
@@ -101,6 +108,7 @@ describe("read-before-write (index.ts)", () => {
 		const p = path.join(tmpDir, "readme.txt");
 		writeFileSync(p, "content");
 		await h.tool("read", { path: p });
+		await h.result("read", { path: p });
 		const result = await h.tool("edit", { path: p });
 		assert.equal(result, undefined, "edit after read should be allowed");
 	});
@@ -109,6 +117,7 @@ describe("read-before-write (index.ts)", () => {
 		const p = path.join(tmpDir, "session.txt");
 		await h.tool("write", { path: p, content: "x" }); // record it (file absent)
 		writeFileSync(p, "x"); // pi executes the write
+		await h.result("write", { path: p });
 		await h.session(); // new session clears tracking
 		const result = await h.tool("edit", { path: p });
 		assert.ok(result && result.block, "tracking should reset between sessions");
@@ -161,8 +170,114 @@ describe("audit fix: symlink read marks its real target", () => {
 		writeFileSync(victim, "content");
 		fs.symlinkSync(victim, link);
 		return h.tool("read", { path: link }).then(async () => {
+			await h.result("read", { path: link });
 			const e = await h.tool("edit", { path: victim });
 			assert.equal(e, undefined, "real-path edit after symlink read should be allowed");
 		});
+	});
+});
+
+describe("security regressions (Pi hook)", () => {
+	let tmpDir, h;
+	beforeEach(async () => {
+		tmpDir = mkdtempSync(path.join(os.tmpdir(), "guardrails-hook-"));
+		h = makeHarness(tmpDir);
+		await h.session();
+	});
+
+	it("normalizes @ and Unicode spaces before the blind-write check", async () => {
+		const p = path.join(tmpDir, "two words.txt");
+		writeFileSync(p, "original");
+		for (const spelling of ["@" + p, p.replace("two words", "two\u00a0words")]) {
+			const decision = await h.tool("write", { path: spelling, content: "replacement" });
+			assert.equal(decision?.block, true);
+			assert.match(decision.reason, /read-before-write/);
+		}
+	});
+
+	it("normalizes @ for protected-path checks after a successful read", async () => {
+		const target = path.resolve(import.meta.dirname, "../index.ts");
+		await h.tool("read", { path: target });
+		await h.result("read", { path: target });
+		assert.equal((await h.tool("write", { path: "@" + target, content: "replacement" }))?.block, true);
+	});
+
+	it("removes only one @ prefix, matching Pi", async () => {
+		const literal = path.join(tmpDir, "@file.txt");
+		writeFileSync(literal, "original");
+		assert.equal((await h.tool("write", { path: "@@file.txt", content: "replacement" }))?.block, true);
+	});
+
+	it("a failed actual read does not authorize a write", async () => {
+		const entry = import.meta.resolve("@earendil-works/pi-coding-agent");
+		const { createReadToolDefinition } = await import(new URL("./core/tools/read.js", entry).href);
+		const target = path.join(tmpDir, "existing.txt");
+		writeFileSync(target, "original");
+		const input = { path: target, offset: 999999 };
+		await h.tool("read", input);
+		await assert.rejects(createReadToolDefinition(tmpDir).execute("read-test", input), /beyond end/);
+		await h.result("read", input, true);
+		assert.equal((await h.tool("write", { path: target, content: "replacement" }))?.block, true);
+	});
+
+	it("an allowed call without a successful result does not authorize edits", async () => {
+		const target = path.join(tmpDir, "existing.txt");
+		writeFileSync(target, "original");
+		await h.tool("read", { path: target });
+		assert.equal((await h.tool("edit", { path: target }))?.block, true);
+		await h.result("read", { path: target });
+		assert.equal(await h.tool("edit", { path: target }), undefined);
+	});
+
+	it("read ledgers are isolated between extension instances", async () => {
+		const other = makeHarness(tmpDir);
+		await other.session();
+		const target = path.join(tmpDir, "existing.txt");
+		writeFileSync(target, "original");
+		await h.result("read", { path: target });
+		assert.equal((await other.tool("edit", { path: target }))?.block, true);
+	});
+
+	it("protects the resolved installed Pi executable", (t) => {
+		const found = childProcess.spawnSync("which", ["pi"], { encoding: "utf8" });
+		if (found.status !== 0) return t.skip("Pi executable unavailable");
+		const native = require("../native/build/Release/addon");
+		const executable = fs.realpathSync(found.stdout.trim());
+		const vs = JSON.parse(native.checkPath(tmpDir, executable, "edit", os.homedir()));
+		assert.ok(vs?.some(v => v.category === "self-disabling"));
+	});
+
+	it("Git requires approval, respects denial, and fails closed headless", async () => {
+		assert.equal((await h.tool("bash", { command: "git status" }))?.block, true);
+		h.ctx.hasUI = true;
+		let answer = false, prompts = 0;
+		h.ctx.ui.confirm = async (_title, message) => {
+			assert.match(message, /\[WARNING\] git:/);
+			assert.match(message, /git status/);
+			prompts++;
+			return answer;
+		};
+		assert.equal((await h.tool("bash", { command: "git status" }))?.block, true);
+		answer = true;
+		assert.equal(await h.tool("bash", { command: "git status" }), undefined);
+		assert.equal(prompts, 2);
+	});
+
+	it("missing notify-send does not crash a warning in a fresh process", () => {
+		const extension = path.resolve(import.meta.dirname, "../index.ts");
+		const script = `
+			const req = require('node:module').createRequire(${JSON.stringify(extension)});
+			const mod = req('jiti')(${JSON.stringify(extension)}, {interopDefault:true})(${JSON.stringify(extension)});
+			const handlers = {};
+			(typeof mod === 'function' ? mod : mod.default)({on:(name,fn)=>handlers[name]=fn});
+			handlers.tool_call({toolName:'read',input:{path:'../outside.txt'}}, {
+				cwd:${JSON.stringify(tmpDir)},hasUI:false,
+				ui:{setStatus(){},theme:{fg:(_k,s)=>s,bg:(_k,s)=>s}}
+			}).then(r=>{if(!r?.block) process.exitCode=2;});
+		`;
+		const result = childProcess.spawnSync(process.execPath, ["-e", script], {
+			env: { ...process.env, PATH: "/nonexistent-guardrails-test" }, encoding: "utf8",
+		});
+		assert.equal(result.status, 0, result.stderr || String(result.error));
 	});
 });

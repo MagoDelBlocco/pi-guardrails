@@ -19,8 +19,21 @@ struct Violation {
 
 /* ── shared helpers ─────────────────────────────────────────── */
 
+// Quote-aware shell words/operators. Positions refer to the original input.
+struct ShellToken {
+    std::string text;
+    bool op;
+    size_t start;
+    size_t end;
+    bool heredoc = false;
+};
+std::vector<ShellToken> shellTokens(const std::string& command);
+std::vector<std::string> commandWords(const std::string& command);
+std::vector<std::string> extractCommandSubstitutions(const std::string& command);
+std::vector<std::string> teeTargets(const std::string& command);
+
 // Blank quoted regions: remove both quote characters AND their content.
-// Use for payload-agnostic rules (shell-composition, process-control)
+// Used by the legacy process-control and file-destruction scans
 // where anything inside quotes should be invisible to operator scans.
 //   echo "a & b"  →  echo 
 std::string blankQuoted(const std::string& cmd);
@@ -59,16 +72,16 @@ bool matchesSensitivePattern(const std::filesystem::path& resolved,
                               const std::string& home);
 
 // Extract redirect targets from a command segment.
-// Returns paths after > or >>, skipping numeric-fd forms (2>&1) and quoted >.
-// Uses blankQuoted internally so operators inside quotes are ignored.
+// Includes IO-number, combined-stream, append, and clobber redirects.
+// Descriptor duplication (2>&1) and operators inside quoted words are ignored.
 std::vector<std::string> extractRedirectTargets(const std::string& cmd);
 
 // Extract file arguments from common file-manipulation commands.
 // Strips flags (tokens starting with -) and returns remaining tokens.
-// Uses blankQuoted internally.
+// Uses dequote internally.
 std::vector<std::string> extractFileArgs(const std::string& cmd);
 
-// Split a command into pipeline segments on ; && || |
+// Split on ; && || | & and newlines, respecting quotes and heredocs.
 std::vector<std::string> splitPipeline(const std::string& cmd);
 
 /* ── rule modules ───────────────────────────────────────────── */
@@ -106,7 +119,8 @@ std::vector<Violation> checkSelfDisablingPath(const std::string& targetPath,
 // Check a bash command against self-disabling protected paths.
 std::vector<Violation> checkSelfDisablingCommand(const std::string& command,
                                                    const std::string& homeDir,
-                                                   const std::string& cwd);
+                                                   const std::string& cwd,
+                                                   const std::string& sessionCwd = "");
 
 // Check if writing `newContent` to `targetPath` would remove guardrail
 // lines from a shell init file. Returns violations if guardrail markers

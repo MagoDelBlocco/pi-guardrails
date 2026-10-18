@@ -625,12 +625,8 @@ describe("package-manager", () => {
 	it("detects uv add (WARNING)", () => {
 		assertHasViolation(check("uv add requests"), "package-manager", "warning");
 	});
-	it("detects vt pip install (WARNING)", () => {
-		assertHasViolation(
-			check("vt pip install requests"),
-			"package-manager",
-			"warning",
-		);
+	it("does not treat an unknown command's arguments as pip execution", () => {
+		assertNoViolation(check("vt pip install requests"), "package-manager");
 	});
 
 	// ── cargo ──────────────────────────────────────────────────
@@ -2294,14 +2290,7 @@ describe("regression: package manager fixes", () => {
 		);
 	});
 	it("ut pip install requests → NOT a manager-trigger", () => {
-		// `ut` is not a real tool — the [vt] regex was a typo for `uv`
-		// The inner `pip install` substring still fires on pip_re, which is acceptable
-		const violations = check("ut pip install requests");
-		const pmViolations = violations.filter(
-			(v) => v.category === "package-manager",
-		);
-		// pip install substring still matches pip_re — acceptable behavior
-		assert.ok(pmViolations.length >= 1);
+		assertNoViolation(check("ut pip install requests"), "package-manager");
 	});
 });
 

@@ -1,6 +1,6 @@
 # pi-guardrails
 
-Safety guardrails extension for the [pi coding agent](https://github.com/earendil-works/pi-coding-agent). Intercepts every tool call — `read`, `write`, `edit`, and `bash` — and checks it against a set of security rules implemented in a native C++ addon for zero-overhead pattern matching, plus [tirith](https://gettirith.com) for URL-based security analysis (download-and-execute, cloaking, etc.).
+Safety guardrails extension for the [pi coding agent](https://github.com/earendil-works/pi-coding-agent). Intercepts `read`, `write`, `edit`, and `bash` tool calls and checks them against security rules implemented in a native C++ addon, plus [tirith](https://gettirith.com) for URL-based security analysis (download-and-execute, cloaking, etc.).
 
 ## What It Does
 
@@ -63,7 +63,7 @@ Detects package installs that can run arbitrary code via postinstall hooks:
 
 ### E. Sensitive Paths (Warning)
 
-Detects writes to sensitive system, auth, and config paths via redirects (`>`, `>>`), `tee`, heredoc, `crontab`, `systemctl`, and `launchctl`:
+Detects writes to sensitive system, auth, and config paths via redirects (including `1>`, `2>>`, `&>`, `&>>`, and `>|`), all `tee` outputs, heredoc, `crontab`, `systemctl`, and `launchctl`. Sensitive symlinks and their resolved targets are both checked:
 
 - Shell init: `~/.bashrc`, `~/.zshrc`, `~/.profile`, etc.
 - SSH: `~/.ssh/authorized_keys`, `~/.ssh/config`, `~/.ssh/id_*`
@@ -84,7 +84,23 @@ Prevents the agent from modifying, removing, or bypassing the guardrail extensio
 
 Detects relative paths that use `..` to traverse outside the current working directory when using path-based tools (`read`, `write`, `edit`). Absolute paths are not flagged here — they are caught by the sensitive-path or self-disabling rules.
 
-### H. Tirith URL Security (Critical / Warning)
+### H. Git (Warning)
+
+Every recognized `git` invocation requires approval, including read-only commands
+such as `git status`, `git diff`, and `git log`. This includes quoted executables,
+absolute executable paths, common wrappers (`sudo`, `env`, `command`), pipelines,
+and command substitutions. Comments, quoted examples, and literal heredoc text
+are not treated as Git invocations. Without an interactive UI, warnings are denied.
+Other critical violations in the same command still take precedence.
+
+### I. Read Before Write (Critical)
+
+Existing files must be read successfully before `write` or `edit` can modify them.
+Successful writes also permit subsequent edits; failed or denied calls do not.
+Tracking is scoped to the session and normalizes Pi's `@` prefix, Unicode spaces,
+relative paths, and symlinks before comparison.
+
+### J. Tirith URL Security (Critical / Warning)
 
 When [tirith](https://gettirith.com) is installed (`which tirith`), every bash command is additionally checked via `tirith check --json --non-interactive`. This covers patterns the native rules don't catch:
 
@@ -106,6 +122,7 @@ index.ts                          ← TypeScript extension entry point
   │     rules/
   │       rule.h                  ← Shared types (Violation, Severity) and declarations
   │       helpers.cpp             ← blankQuoted, dequote, splitPipeline, resolveTilde, glob matching
+  │       shell-words.cpp         ← Shared quote-aware words, redirects, substitutions, tee operands
   │       shell-composition.cpp   ← Rule A
   │       process-control.cpp     ← Rule B
   │       file-destruction.cpp    ← Rule C
@@ -119,11 +136,16 @@ index.ts                          ← TypeScript extension entry point
       package.json                ← Extension metadata and pi extension entry
       tests/guardrails.test.js    ← Native rule test suite (node:test)
       tests/index.test.js         ← TypeScript-layer tests (read-before-write, via jiti)
+      tests/security.test.js      ← Security regressions and Git approval coverage
 ```
 
 ### Pipeline Splitting
 
-Before running rules against a bash command, the command is split into pipeline segments on `;`, `&&`, `||`, and `|` (respecting quotes). Each segment is checked independently, so compounds like `echo ok && rm /path/to/extension/config` are caught on segment 2.
+Commands are split on `;`, `&&`, `||`, `|`, `&`, and newlines, respecting quotes,
+comments, substitutions, and heredoc bodies. Substitution commands are checked
+recursively. Literal `cd` targets update the possible working directories used
+for path checks; the original directory is retained to account for failed `cd`
+and branches. Changing directory does not grant the extension-authoring exemption.
 
 ### JSON Output
 
@@ -139,12 +161,13 @@ the cost of an unsafe action and catches the common cases, but a determined or
 adversarial command can still reach execution. Known gaps include:
 
 - **Alternate code execution vectors** not covered by the shell-composition rule:
-  `awk 'BEGIN{system(...)}'`, `find ... -exec`, `xargs`, `make`, `env VAR=v cmd`,
-  `timeout sh -c`, `ssh host cmd`, and runners like `tsx` / `ts-node` / `deno`.
-- **Background separator splitting.** Pipeline splitting handles `;`, `&&`, `||`,
-  and `|`, but a single `&` is intentionally left intact so the process-control
-  rule can detect backgrounding; as a result a second command after a bare `&`
-  is analyzed within the same segment rather than independently.
+  `awk 'BEGIN{system(...)}'`, `find ... -exec`, `xargs`, `make`,
+  `ssh host cmd`, and runners like `tsx` / `ts-node` / `deno`.
+- **Partial shell analysis.** The tokenizer is not a complete shell interpreter.
+  Functions, aliases, arbitrary wrappers, runtime expansions, and complex
+  control flow can hide execution. Working-directory analysis is conservative
+  and can prompt for paths in branches that will not execute. Unresolved `cd`
+  targets and analysis limits require manual approval.
 - **Static analysis only.** Variable indirection, here-strings, and runtime-built
   command strings can hide a target path or operator from the pattern matchers.
 - **Tirith degrades open.** If tirith is missing, errors, or returns an

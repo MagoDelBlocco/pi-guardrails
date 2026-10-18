@@ -44,6 +44,9 @@ static bool isSensitivePath(const std::string& rawPath, const std::string& homeD
     // Resolution order: dequote → expandVars → resolveTilde → weakly_canonical → match
     std::string expanded = expandVars(rawPath, homeDir, cwd);
     expanded = resolveTilde(expanded, homeDir);
+    auto lexical = std::filesystem::path(expanded);
+    if (lexical.is_relative()) lexical = std::filesystem::path(cwd) / lexical;
+    lexical = lexical.lexically_normal();
     // Resolve relative paths against the command's cwd.
     // weakly_canonical can throw on permission-denied paths (e.g. /var/spool/cron/crontabs/root).
     // If resolution fails, fall back to the raw expanded path — the glob matcher
@@ -62,7 +65,8 @@ static bool isSensitivePath(const std::string& rawPath, const std::string& homeD
     }
 
     for (int i = 0; SENSITIVE_PATTERNS[i] != nullptr; ++i) {
-        if (matchesSensitivePattern(resolved, SENSITIVE_PATTERNS[i], homeDir)) {
+        if (matchesSensitivePattern(lexical, SENSITIVE_PATTERNS[i], homeDir) ||
+            matchesSensitivePattern(resolved, SENSITIVE_PATTERNS[i], homeDir)) {
             return true;
         }
     }
@@ -94,23 +98,11 @@ std::vector<Violation> checkSensitivePaths(const std::string& command,
         }
     }
 
-    // ── tee / tee -a targets ──────────────────────────────────
-    {
-        // Use dequoted form so paths inside quotes are visible. Anchor to
-        // command position (after optional env assignments and common
-        // prefix commands) so prose like `echo "tee ~/.ssh/config"` does
-        // not fire — splitPipeline already puts `tee` at segment start in
-        // real uses like `cat x | tee ~/.ssh/config`.
-        std::string processed = dequote(command);
-        static const std::regex tee_re(
-            "^\\s*(?:\\w+=\\S+\\s+)*(?:(?:sudo|command|env)\\s+)*tee\\s+(?:-a\\s+)?(\\S+)");
-        std::smatch m;
-        if (std::regex_search(processed, m, tee_re)) {
-            std::string target = m[1].str();
-            if (isSensitivePath(target, homeDir, cwd)) {
-                addViolation("sensitive-path", Severity::WARNING,
-                    "tee to sensitive path: " + target, target);
-            }
+    // Inspect every output, including names after tee's -- separator.
+    for (const auto& target : teeTargets(command)) {
+        if (isSensitivePath(target, homeDir, cwd)) {
+            addViolation("sensitive-path", Severity::WARNING,
+                "tee to sensitive path: " + target, target);
         }
     }
 

@@ -5,6 +5,7 @@
       "sources": [
         "addon.cpp",
         "rules/helpers.cpp",
+        "rules/shell-words.cpp",
         "rules/shell-composition.cpp",
         "rules/process-control.cpp",
         "rules/file-destruction.cpp",

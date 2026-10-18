@@ -243,8 +243,10 @@ std::vector<Violation> checkSelfDisablingPath(const std::string& targetPath,
 
     // Resolve the target path: expandVars → resolveTilde → canonicalize.
     // weakly_canonical can throw on permission-denied paths.
-    std::string expanded = expandVars(targetPath, homeDir, "");
+    std::string expanded = expandVars(targetPath, homeDir, cwd);
     expanded = resolveTilde(expanded, homeDir);
+    if (std::filesystem::path(expanded).is_relative())
+        expanded = (std::filesystem::path(cwd) / expanded).string();
     std::filesystem::path resolved;
     try {
         resolved = std::filesystem::weakly_canonical(expanded);
@@ -270,7 +272,7 @@ std::vector<Violation> checkSelfDisablingPath(const std::string& targetPath,
 static std::vector<Violation> checkSelfDisablingDepth(const std::string& command,
                                                        const std::string& homeDir,
                                                        const std::string& cwd,
-                                                       int depth) {
+                                                       int depth, const std::string& sessionCwd) {
     std::vector<Violation> violations;
 
     // Commands that target files: rm, mv, cp, chmod, chown, chattr, ln, truncate
@@ -302,7 +304,7 @@ static std::vector<Violation> checkSelfDisablingDepth(const std::string& command
 
                 if (isProtected(resolvedStr)) {
                     // Suppress if cwd and target are in the same extension directory.
-                    if (isSameExtension(cwd, resolvedStr)) continue;
+                    if (isSameExtension(sessionCwd, resolvedStr)) continue;
                     violations.push_back({"self-disabling", Severity::WARNING,
                         "Blocked " + cmdName + " on protected path: " + resolvedStr});
                 }
@@ -317,7 +319,7 @@ static std::vector<Violation> checkSelfDisablingDepth(const std::string& command
             std::string target = m[1].str();
             std::string resolvedStr = resolveBashPath(target, homeDir, cwd);
 
-            if (isProtected(resolvedStr) && !isSameExtension(cwd, resolvedStr)) {
+            if (isProtected(resolvedStr) && !isSameExtension(sessionCwd, resolvedStr)) {
                 violations.push_back({"self-disabling", Severity::WARNING,
                     "Blocked dd to protected path: " + resolvedStr});
             }
@@ -339,7 +341,7 @@ static std::vector<Violation> checkSelfDisablingDepth(const std::string& command
                 auto fileArgs = extractFileArgs(command);
                 for (const auto& arg : fileArgs) {
                     std::string resolvedStr = resolveBashPath(arg, homeDir, cwd);
-                    if (isProtected(resolvedStr) && !isSameExtension(cwd, resolvedStr)) {
+                    if (isProtected(resolvedStr) && !isSameExtension(sessionCwd, resolvedStr)) {
                         violations.push_back({"self-disabling", Severity::WARNING,
                             "Blocked sed -i on protected path: " + resolvedStr});
                     }
@@ -356,7 +358,7 @@ static std::vector<Violation> checkSelfDisablingDepth(const std::string& command
 
             if (isProtected(resolvedStr)) {
                 // Suppress if cwd and target are in the same extension directory.
-                if (isSameExtension(cwd, resolvedStr)) continue;
+                if (isSameExtension(sessionCwd, resolvedStr)) continue;
                 violations.push_back({"self-disabling", Severity::WARNING,
                     "Blocked redirect to protected path: " + resolvedStr});
             }
@@ -364,18 +366,11 @@ static std::vector<Violation> checkSelfDisablingDepth(const std::string& command
     }
 
     // ── tee to protected paths ────────────────────────────────
-    {
-        std::string processed = dequote(command);
-        static const std::regex tee_re("\\btee\\s+(?:-a\\s+)?(\\S+)");
-        std::smatch m;
-        if (std::regex_search(processed, m, tee_re)) {
-            std::string target = m[1].str();
-            std::string resolvedStr = resolveBashPath(target, homeDir, cwd);
-
-            if (isProtected(resolvedStr) && !isSameExtension(cwd, resolvedStr)) {
-                violations.push_back({"self-disabling", Severity::WARNING,
-                    "Blocked tee to protected path: " + resolvedStr});
-            }
+    for (const auto& target : teeTargets(command)) {
+        std::string resolvedStr = resolveBashPath(target, homeDir, cwd);
+        if (isProtected(resolvedStr) && !isSameExtension(sessionCwd, resolvedStr)) {
+            violations.push_back({"self-disabling", Severity::WARNING,
+                "Blocked tee to protected path: " + resolvedStr});
         }
     }
 
@@ -386,7 +381,7 @@ static std::vector<Violation> checkSelfDisablingDepth(const std::string& command
     // to keep pathological inputs bounded.
     if (depth < 2) {
         for (const auto& body : extractSubstitutions(command)) {
-            auto subViolations = checkSelfDisablingDepth(body, homeDir, cwd, depth + 1);
+            auto subViolations = checkSelfDisablingDepth(body, homeDir, cwd, depth + 1, sessionCwd);
             violations.insert(violations.end(), subViolations.begin(), subViolations.end());
         }
     }
@@ -396,8 +391,9 @@ static std::vector<Violation> checkSelfDisablingDepth(const std::string& command
 
 std::vector<Violation> checkSelfDisablingCommand(const std::string& command,
                                                    const std::string& homeDir,
-                                                   const std::string& cwd) {
-    auto violations = checkSelfDisablingDepth(command, homeDir, cwd, 0);
+                                                   const std::string& cwd,
+                                                   const std::string& sessionCwd) {
+    auto violations = checkSelfDisablingDepth(command, homeDir, cwd, 0, sessionCwd.empty() ? cwd : sessionCwd);
     // The outer dequote scan and the substitution recursion can flag the
     // same target (e.g. `echo $(rm -rf <protected>)`). Collapse identical
     // violations so the user prompt lists each target once.
@@ -490,6 +486,8 @@ std::vector<Violation> checkShellInitContent(const std::string& targetPath,
     std::vector<Violation> violations;
 
     std::string expanded = resolveTilde(targetPath, homeDir);
+    if (std::filesystem::path(expanded).is_relative())
+        expanded = (std::filesystem::path(cwd) / expanded).string();
     std::filesystem::path resolved;
     try {
         resolved = std::filesystem::weakly_canonical(expanded);

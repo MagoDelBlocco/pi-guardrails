@@ -127,18 +127,10 @@ static void collectAssignments(const std::string& segment,
                                 std::map<std::string, std::string>& vars,
                                 const std::string& homeDir,
                                 const std::string& cwd) {
-    // Tokenize on whitespace (segments are already split on ; && || |).
     std::vector<std::string> tokens;
-    {
-        std::string cur;
-        for (char c : segment) {
-            if (std::isspace(static_cast<unsigned char>(c))) {
-                if (!cur.empty()) { tokens.push_back(cur); cur.clear(); }
-            } else {
-                cur += c;
-            }
-        }
-        if (!cur.empty()) tokens.push_back(cur);
+    for (const auto& token : shellTokens(segment)) {
+        if (token.op) break;
+        tokens.push_back(token.text);
     }
     for (const auto& tok : tokens) {
         size_t eq = tok.find('=');
@@ -160,6 +152,64 @@ static void collectAssignments(const std::string& segment,
         value = resolveTilde(value, homeDir);
         vars[name] = value;
     }
+}
+
+// Keep possible working directories across conditional/pipeline branches. This
+// is conservative: a failed cd must not hide a later write in the original cwd.
+static std::vector<Violation> analyzeCommand(const std::string& command,
+        const std::string& home, const std::string& cwd, const std::string& sessionCwd,
+        unsigned depth = 0, std::map<std::string, std::string> vars = {}) {
+    std::vector<Violation> all;
+    if (depth > 8) return {{"shell-analysis", Severity::WARNING,
+        "Command substitution nesting exceeds analysis limit; review manually"}};
+    auto append = [&](const std::vector<Violation>& vs) { all.insert(all.end(), vs.begin(), vs.end()); };
+    std::set<std::string> cwds{cwd};
+    for (const auto& segment : splitPipeline(command)) {
+        const auto expanded = applyUserVars(segment, vars);
+        collectAssignments(expanded, vars, home, cwd);
+        const auto words = commandWords(expanded);
+        const auto name = words.empty() ? "" : std::filesystem::path(words[0]).filename().string();
+        if (name == "git") append({{"git", Severity::WARNING,
+            "Git command requires approval: " + expanded}});
+        append(checkShellComposition(expanded));
+        append(checkProcessControl(expanded));
+        append(checkFileDestruction(expanded));
+        append(checkPackageManager(expanded));
+        for (const auto& dir : cwds) {
+            append(checkSensitivePaths(expanded, home, dir));
+            append(checkSelfDisablingCommand(expanded, home, dir, sessionCwd));
+            for (const auto& body : extractCommandSubstitutions(expanded))
+                append(analyzeCommand(body, home, dir, sessionCwd, depth + 1, vars));
+        }
+        if (name == "cd") {
+            size_t arg = 1;
+            while (arg < words.size() && (words[arg] == "--" || words[arg] == "-L" || words[arg] == "-P")) ++arg;
+            const auto target = arg < words.size() ? words[arg] : home;
+            auto next = cwds;
+            for (const auto& dir : cwds) {
+                auto dest = resolveTilde(expandVars(target, home, dir), home);
+                if (dest == "-" || dest.find_first_of("$`*?") != std::string::npos) {
+                    append({{"shell-analysis", Severity::WARNING,
+                        "Cannot resolve cd target statically; review the compound command"}});
+                    continue;
+                }
+                auto resolved = std::filesystem::path(dest);
+                if (resolved.is_relative()) resolved = std::filesystem::path(dir) / resolved;
+                std::error_code ec;
+                auto canonical = std::filesystem::weakly_canonical(resolved, ec);
+                next.insert((ec ? resolved.lexically_normal() : canonical).string());
+            }
+            if (next.size() > 32) {
+                append({{"shell-analysis", Severity::WARNING,
+                    "Too many possible working directories; review the compound command"}});
+            } else cwds = std::move(next);
+        }
+    }
+    std::set<std::string> seen;
+    std::vector<Violation> unique;
+    for (const auto& v : all)
+        if (seen.insert(v.category + ":" + v.message).second) unique.push_back(v);
+    return unique;
 }
 
 } // anonymous namespace
@@ -286,41 +336,7 @@ Napi::String CheckCommand(const Napi::CallbackInfo& info) {
     std::string homeDir = info[1].As<Napi::String>().Utf8Value();
     std::string cwd     = info[2].As<Napi::String>().Utf8Value();
 
-    std::vector<Violation> all;
-
-    // Split into pipeline segments so compounds like
-    // `do_stuff && rm /path/to/extension/config` block on segment 2.
-    auto segments = splitPipeline(command);
-
-    // Track literal NAME=value assignments across segments and expand
-    // recorded variables in later segments before the rules run, so
-    // `X=$HOME/.pi; rm -rf "$X"` is analyzed against the real path.
-    std::map<std::string, std::string> userVars;
-
-    for (const auto& seg : segments) {
-        std::string expanded = applyUserVars(seg, userVars);
-        collectAssignments(expanded, userVars, homeDir, cwd);
-
-        auto shellViolations = checkShellComposition(expanded);
-        all.insert(all.end(), shellViolations.begin(), shellViolations.end());
-
-        auto processViolations = checkProcessControl(expanded);
-        all.insert(all.end(), processViolations.begin(), processViolations.end());
-
-        auto destroyViolations = checkFileDestruction(expanded);
-        all.insert(all.end(), destroyViolations.begin(), destroyViolations.end());
-
-        auto pkgViolations = checkPackageManager(expanded);
-        all.insert(all.end(), pkgViolations.begin(), pkgViolations.end());
-
-        auto sensitiveViolations = checkSensitivePaths(expanded, homeDir, cwd);
-        all.insert(all.end(), sensitiveViolations.begin(), sensitiveViolations.end());
-
-        auto selfViolations = checkSelfDisablingCommand(expanded, homeDir, cwd);
-        all.insert(all.end(), selfViolations.begin(), selfViolations.end());
-    }
-
-    return Napi::String::New(env, violationsToJson(all));
+    return Napi::String::New(env, violationsToJson(analyzeCommand(command, homeDir, cwd, cwd)));
 }
 
 /*

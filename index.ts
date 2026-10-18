@@ -45,7 +45,7 @@ try {
 	// tirith not installed — no protection for it.
 }
 
-// Pi installation directory (directory containing the `pi` binary).
+// Resolve npm's launcher symlink, then find the package owning the executable.
 let piInstallDir = "/nonexistent";
 try {
 	const result = spawnSync("which", ["pi"], {
@@ -53,7 +53,14 @@ try {
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	if (result.status === 0 && result.stdout) {
-		piInstallDir = path.dirname(result.stdout.trim());
+		piInstallDir = path.dirname(fs.realpathSync(result.stdout.trim()));
+		for (let dir = piInstallDir; ; dir = path.dirname(dir)) {
+			if (fs.existsSync(path.join(dir, "package.json"))) {
+				piInstallDir = dir;
+				break;
+			}
+			if (path.dirname(dir) === dir) break;
+		}
 	}
 } catch {
 	// pi not found — unlikely but safe to skip.
@@ -211,7 +218,7 @@ function notifyUser(summary: string, body: string): void {
 		spawn("notify-send", [summary, body], {
 			detached: true,
 			stdio: "ignore",
-		}).unref();
+		}).on("error", () => {}).unref();
 	} catch {
 		// notify-send not available — silently skip.
 	}
@@ -451,9 +458,12 @@ async function askConfirm(
 let autoDenialCount = 0;
 
 // ── Read-before-write state ──────────────────────────────────
-// Tracks normalized paths of files read this session.
-// Populated on `read` tool calls; checked on `write`/`edit`.
-const readPaths = new Set<string>();
+// Match Pi's path spelling normalization before any native or ledger checks.
+// Keep relative paths relative here so the native cwd-escape rule still applies.
+function toolPath(filePath: string): string {
+	return (filePath.startsWith("@") ? filePath.slice(1) : filePath)
+		.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+}
 
 /**
  * Normalize a file path for comparison.
@@ -493,6 +503,13 @@ function normalizePath(filePath: string, cwd: string): string {
 // ── Extension ──────────────────────────────────────────────────
 
 export default function (pi: ExtensionAPI) {
+	// Only successful tool results count as having seen or created a file.
+	const readPaths = new Set<string>();
+	pi.on("tool_result", async (event, ctx) => {
+		if (event.isError || !["read", "write", "edit"].includes(event.toolName)) return;
+		const filePath = (event.input as { path?: string }).path;
+		if (typeof filePath === "string") readPaths.add(normalizePath(toolPath(filePath), ctx.cwd));
+	});
 	pi.on("session_start", async (_event, ctx) => {
 		autoDenialCount = 0;
 		readPaths.clear();
@@ -522,11 +539,9 @@ export default function (pi: ExtensionAPI) {
 			event.toolName === "write" ||
 			event.toolName === "edit"
 		) {
-			const filePath = (event.input as { path?: string }).path;
+			const rawPath = (event.input as { path?: string }).path;
+			const filePath = typeof rawPath === "string" ? toolPath(rawPath) : undefined;
 			if (filePath) {
-				// NOTE: the read-before-write ledger is updated only AFTER
-				// the block decision below, so a read that is auto-blocked or
-				// denied by the user never marks the file as "seen".
 				let violations = checkPathTool(
 					ctx.cwd,
 					filePath,
@@ -601,13 +616,6 @@ export default function (pi: ExtensionAPI) {
 						return { block: true, reason: "Guardrail: access denied by user" };
 					}
 				}
-
-				// The operation is being allowed (nothing above blocked it).
-				// Record the target so a follow-up edit/write of a file we just
-				// created, modified, or read this session isn't treated as a
-				// blind edit. Reads are recorded here too — only permitted
-				// reads count as "seen".
-				readPaths.add(normalizePath(filePath, ctx.cwd));
 			}
 		}
 
