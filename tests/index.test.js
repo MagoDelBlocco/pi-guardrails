@@ -264,7 +264,7 @@ describe("security regressions (Pi hook)", () => {
 		assert.equal(prompts, 2);
 	});
 
-	it("missing notify-send does not crash a warning in a fresh process", () => {
+	it("a headless warning does not write terminal notifications or crash", () => {
 		const extension = path.resolve(import.meta.dirname, "../index.ts");
 		const script = `
 			const req = require('node:module').createRequire(${JSON.stringify(extension)});
@@ -278,6 +278,35 @@ describe("security regressions (Pi hook)", () => {
 		`;
 		const result = childProcess.spawnSync(process.execPath, ["-e", script], {
 			env: { ...process.env, PATH: "/nonexistent-guardrails-test" }, encoding: "utf8",
+		});
+		assert.equal(result.status, 0, result.stderr || String(result.error));
+	});
+
+	it("awaits an async Tirith verdict without blocking the event loop", () => {
+		const binDir = path.join(tmpDir, "bin");
+		fs.mkdirSync(binDir);
+		const fakeTirith = path.join(binDir, "tirith");
+		writeFileSync(fakeTirith,
+			"#!/bin/sh\nsleep 0.15\nprintf '%s\\n' '{\"findings\":[{\"severity\":\"HIGH\",\"rule_id\":\"test_rule\",\"title\":\"Test block\"}]}'\nexit 1\n",
+		);
+		fs.chmodSync(fakeTirith, 0o755);
+		const extension = path.resolve(import.meta.dirname, "../index.ts");
+		const script = `
+			const req = require('node:module').createRequire(${JSON.stringify(extension)});
+			const mod = req('jiti')(${JSON.stringify(extension)}, {interopDefault:true})(${JSON.stringify(extension)});
+			const handlers = {};
+			(typeof mod === 'function' ? mod : mod.default)({on:(name,fn)=>handlers[name]=fn});
+			let timerFired = false;
+			setTimeout(() => { timerFired = true; }, 20);
+			handlers.tool_call({toolName:'bash',input:{command:'echo safe'}}, {
+				cwd:${JSON.stringify(tmpDir)},hasUI:false,
+				ui:{setStatus(){},theme:{fg:(_k,s)=>s,bg:(_k,s)=>s}}
+			}).then(result => {
+				if (!timerFired || !result?.block || !result.reason.includes('test_rule')) process.exitCode = 2;
+			}).catch(error => { console.error(error); process.exitCode = 3; });
+		`;
+		const result = childProcess.spawnSync(process.execPath, ["-e", script], {
+			env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` }, encoding: "utf8",
 		});
 		assert.equal(result.status, 0, result.stderr || String(result.error));
 	});

@@ -37,11 +37,12 @@ Detects commands that manage or background processes:
 - `disown`
 - Background operator `&` (not `&&`, `&>`, or `>&`)
 
-### C. File Destruction (Warning)
+### C. File Destruction (Warning / Critical)
 
-Detects destructive file operations:
+Deletion commands prompt for approval when their targets resolve inside the session's working directory. Targets outside it, unresolved targets, `find -L -delete`, and deletion through `find -exec` or `xargs` are auto-blocked. Recognized commands include `rm`, `rmdir`, `unlink`, `trash`, `trash-put`, `gio trash`, `git rm`, `git clean`, `find -delete`, and `rsync --delete`. Paths are canonicalized, including symlinks, and compound `cd` commands retain the original session directory as the allowed boundary.
 
-- `find ... -delete`
+Other destructive file operations remain warning-level:
+
 - `dd`
 - `shred`
 
@@ -199,7 +200,7 @@ The compiled addon is placed at `native/build/Release/addon.node`.
 
 ## Tirith Integration
 
-The extension calls `tirith check --json --non-interactive <command>` for every bash tool call. Tirith's exit code 1 (block) is handled gracefully — JSON output is parsed from stdout regardless of exit status.
+The extension runs `tirith check --json --non-interactive <command>` as an asynchronous child process for bash calls that pass native critical checks. Pi awaits Tirith's verdict before bash executes, while its event loop remains responsive. The check retains a 10-second timeout; on timeout or failure, the extension logs a warning and continues with native analysis. Tirith's block and warning exit codes (1 and 2) are handled normally — JSON findings are parsed from stdout.
 
 Tirith findings are mapped to guardrail severity:
 
@@ -214,7 +215,7 @@ No shell profile changes are needed — the extension acts as the tirith integra
 
 ## Desktop Notifications
 
-When guardrails pauses for user confirmation (warning-level violations), it fires a `notify-send` desktop notification so you're alerted even if the pi TUI isn't in focus. Requires `libnotify-bin` (`notify-send`); silently skipped if unavailable.
+When guardrails pauses for user confirmation (warning-level violations), it sends a kitty OSC 99 notification through the terminal. This reaches kitty on your desktop even when Pi runs over SSH. The title and body are Base64 encoded, and long messages are split into protocol-sized chunks. Notifications are skipped when stdout is not a terminal. No `notify-send` or remote desktop session is required.
 
 ## Testing
 

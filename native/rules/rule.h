@@ -92,9 +92,11 @@ std::vector<Violation> checkShellComposition(const std::string& command);
 // B. Package-manager installs (Warning → Critical with global flags)
 std::vector<Violation> checkPackageManager(const std::string& command);
 
-// C. File destruction: basic destructive operations (Warning)
-//    Only find -delete, dd, shred — redirect checking moved to sensitive-paths.
-std::vector<Violation> checkFileDestruction(const std::string& command);
+// C. File destruction. Deletion in cwd is a warning; deletion outside it is critical.
+std::vector<Violation> checkFileDestruction(const std::string& command,
+                                             const std::string& homeDir,
+                                             const std::string& cwd,
+                                             const std::string& sessionCwd);
 
 // D. Sensitive-path writes via bash (Warning)
 //    Checks redirects, tee, heredoc, crontab, systemctl, launchctl against sensitive paths.

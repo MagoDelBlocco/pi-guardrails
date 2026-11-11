@@ -17,6 +17,7 @@ lib/
 *.d.ts.map
 
 # ...but keep the JS test suite (it is source, not a build artifact)
+!notifications.js
 !tests/*.js
 !tests/**/*.js
 

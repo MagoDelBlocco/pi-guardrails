@@ -133,6 +133,47 @@ describe("sensitive symlinks and cwd", () => {
 	});
 });
 
+describe("deletion boundaries", () => {
+	for (const cmd of [
+		"rm file", "rm -rf src", "rm -rf ./src/*", "rmdir empty", "unlink file",
+		"find . -name '*.tmp' -delete", "git rm file", "git clean -fd",
+		"rsync -a --delete source/ output/", "trash file", "gio trash file",
+	]) it(`warns inside cwd: ${cmd}`, () => has(check(cmd), "file-destruction"));
+	for (const cmd of [
+		"rm ../file", "rm -rf /tmp/outside", "rm -rf ../*", "rm -rf src/*/../../..", "rmdir ..", "unlink ../file",
+		"find .. -delete", "find . ../other -delete", "find -L . -delete", "git rm ../file",
+		"git -C .. clean -fd", "rsync --delete source/ ../output/",
+		"cd .. && rm file", 'rm "$HOME/.ssh/config"',
+	]) it(`blocks outside cwd: ${cmd}`, () => has(check(cmd), "file-destruction", "critical"));
+	it("checks symlink resolution and rejects runtime targets", () => {
+		fs.symlinkSync(home + "/dotfiles", cwd + "/linked");
+		has(check("rm linked/other"), "file-destruction", "critical");
+		fs.symlinkSync(cwd + "/file", home + "/dotfiles/link");
+		has(check(`rm "${home}/dotfiles/link"`), "file-destruction", "critical");
+		has(check('rm "$UNKNOWN/file"'), "file-destruction", "critical");
+		has(check("echo files | xargs rm"), "file-destruction", "critical");
+	});
+	it("does not flag inert deletion text", () => {
+		absent(check("echo 'rm -rf ../file'"), "file-destruction");
+		absent(check("find . -name '*.tmp'"), "file-destruction");
+	});
+});
+
+describe("compound command false positives", () => {
+	for (const cmd of [
+		"echo rm /", 'echo "rm /"', "cat <<'EOF'\nrm /\nEOF",
+		"echo /tmp/kill.log", "cat <<EOF\na & b\nEOF",
+		"echo ok && echo done", "echo escaped\\&literal",
+	]) it(`ignores data and chain syntax: ${JSON.stringify(cmd)}`, () => {
+		absent(check(cmd), "self-disabling");
+		absent(check(cmd), "process-control");
+	});
+	it("still gates real root deletion and background work", () => {
+		has(check("rm /"), "file-destruction", "critical");
+		has(check("echo ok & echo next"), "process-control");
+	});
+});
+
 describe("package option placement", () => {
 	for (const cmd of ["npm -g install example", "npm --global install example", "npm --prefix /tmp -g install example", "pnpm -g add example"])
 		it(cmd, () => has(check(cmd), "package-manager", "critical"));

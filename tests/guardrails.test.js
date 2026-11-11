@@ -492,8 +492,8 @@ describe("file-destruction", () => {
 	it("does not flag find without -delete", () => {
 		assertNoViolation(check("find . -name '*.log'"), "file-destruction");
 	});
-	it("does not flag plain rm (not find -delete/dd/shred)", () => {
-		assertNoViolation(check("rm file.txt"), "file-destruction");
+	it("warns on plain rm inside cwd", () => {
+		assertHasViolation(check("rm file.txt"), "file-destruction", "warning");
 	});
 });
 
@@ -3085,14 +3085,10 @@ describe("audit fix: command substitution bodies", () => {
 		);
 	});
 
-	it("conservatively still prompts for dangerous text inside single quotes", () => {
-		// Documented behavior: path-bearing scans dequote (keep content,
-		// drop quotes) so quoted dangerous targets still prompt rather than
-		// silently pass. Warning severity, not a silent block.
-		assertHasViolation(
+	it("ignores dangerous text inside inert single quotes", () => {
+		assertNoViolation(
 			check("echo 'do not $(rm -rf " + env.piConfigDir + ") here'"),
 			"self-disabling",
-			"warning",
 		);
 	});
 });

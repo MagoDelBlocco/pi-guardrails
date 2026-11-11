@@ -276,17 +276,20 @@ static std::vector<Violation> checkSelfDisablingDepth(const std::string& command
     std::vector<Violation> violations;
 
     // Commands that target files: rm, mv, cp, chmod, chown, chattr, ln, truncate
-    static const std::regex file_cmd_re("\\b(rm|mv|cp|chmod|chown|chattr|ln|truncate)\\b");
     static const std::regex dd_of_re("\\bdd\\b.*\\bof=(\\S+)");
 
     // ── Direct file commands ──────────────────────────────────
     {
-        std::smatch m;
-        if (std::regex_search(command, m, file_cmd_re)) {
-            std::string cmdName = m[1].str();
-            auto fileArgs = extractFileArgs(command);
-
-            for (const auto& arg : fileArgs) {
+        const auto words = commandWords(command);
+        const auto cmdName = words.empty() ? "" : std::filesystem::path(words[0]).filename().string();
+        if (cmdName == "rm" || cmdName == "mv" || cmdName == "cp" ||
+            cmdName == "chmod" || cmdName == "chown" || cmdName == "chattr" ||
+            cmdName == "ln" || cmdName == "truncate") {
+            bool operands = false;
+            for (size_t i = 1; i < words.size(); ++i) {
+                const auto& arg = words[i];
+                if (!operands && arg == "--") { operands = true; continue; }
+                if (!operands && !arg.empty() && arg[0] == '-') continue;
                 // Strip trailing shell syntax that token scanning absorbs
                 // (`$(rm -rf path)` and backtick forms leave `)` / `` ` ``
                 // glued to the final arg) so the outer scan and the

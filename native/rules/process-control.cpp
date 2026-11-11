@@ -1,5 +1,4 @@
 #include "rule.h"
-#include <regex>
 
 /*
  * Process control: detect commands that manage or background processes.
@@ -14,13 +13,11 @@
 std::vector<Violation> checkProcessControl(const std::string& command) {
     std::vector<Violation> violations;
 
-    // Use blankQuoted so operators inside quotes are invisible.
-    // This prevents false positives like: echo "a & b"
-    std::string processed = blankQuoted(command);
+    const auto words = commandWords(command);
+    const auto name = words.empty() ? "" : std::filesystem::path(words[0]).filename().string();
+    const auto tokens = shellTokens(command);
 
-    // kill / killall / pkill
-    static const std::regex kill_re("\\b(kill|killall|pkill)\\b");
-    if (std::regex_search(processed, kill_re)) {
+    if (name == "kill" || name == "killall" || name == "pkill") {
         violations.push_back({
             "process-control",
             Severity::WARNING,
@@ -29,8 +26,12 @@ std::vector<Violation> checkProcessControl(const std::string& command) {
     }
 
     // nohup
-    static const std::regex nohup_re("\\bnohup\\b");
-    if (std::regex_search(processed, nohup_re)) {
+    bool nohup = false;
+    for (const auto& token : tokens) {
+        if (!token.op && !token.heredoc && token.text == "nohup") nohup = true;
+        if (!words.empty() && !token.op && !token.heredoc && token.text == words.front()) break;
+    }
+    if (nohup) {
         violations.push_back({
             "process-control",
             Severity::WARNING,
@@ -39,8 +40,7 @@ std::vector<Violation> checkProcessControl(const std::string& command) {
     }
 
     // disown
-    static const std::regex disown_re("\\bdisown\\b");
-    if (std::regex_search(processed, disown_re)) {
+    if (name == "disown") {
         violations.push_back({
             "process-control",
             Severity::WARNING,
@@ -48,24 +48,16 @@ std::vector<Violation> checkProcessControl(const std::string& command) {
         });
     }
 
-    // Background with & — but NOT && (chained), &> (redirect), or >& (fd redirect)
-    // Strategy: scan for & not preceded/followed by &, >, or <
-    for (size_t i = 0; i < processed.size(); ++i) {
-        if (processed[i] == '&') {
-            bool prev_amp = (i > 0 && processed[i - 1] == '&');
-            bool next_amp = (i + 1 < processed.size() && processed[i + 1] == '&');
-            bool next_gt  = (i + 1 < processed.size() && processed[i + 1] == '>');
-            bool prev_gt  = (i > 0 && processed[i - 1] == '>');
-            bool prev_lt  = (i > 0 && processed[i - 1] == '<');
-
-            if (!prev_amp && !next_amp && !next_gt && !prev_gt && !prev_lt) {
-                violations.push_back({
-                    "process-control",
-                    Severity::WARNING,
-                    "Background process (&) detected: process will run independently of the shell"
-                });
-                break; // one violation is enough for this category
-            }
+    // Only a parsed shell operator is a background launch. Heredoc bodies,
+    // quoted examples, and escaped ampersands are data.
+    for (const auto& token : tokens) {
+        if (token.op && token.text == "&") {
+            violations.push_back({
+                "process-control",
+                Severity::WARNING,
+                "Background process (&) detected: process will run independently of the shell"
+            });
+            break;
         }
     }
 

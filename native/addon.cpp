@@ -267,7 +267,7 @@ static std::vector<Violation> analyzeCommand(const std::string& command,
             "Git command requires approval: " + expanded}});
         append(checkShellComposition(expanded));
         append(checkProcessControl(expanded));
-        append(checkFileDestruction(expanded));
+        for (const auto& dir : cwds) append(checkFileDestruction(expanded, home, dir, sessionCwd));
         append(checkPackageManager(expanded));
         for (const auto& dir : cwds) {
             append(checkSensitivePaths(expanded, home, dir));

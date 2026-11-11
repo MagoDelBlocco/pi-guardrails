@@ -2,7 +2,8 @@ import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
-import { spawnSync, spawn } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { notifyUser } from "./notifications.js";
 import { createRequire } from "node:module";
 import {
 	type Component,
@@ -121,84 +122,71 @@ function checkBashCommand(command: string, cwd: string): Violation[] | null {
 // ── Tirith integration ────────────────────────────────────────
 // Calls `tirith check --json --non-interactive <cmd>` to run URL-based
 // security analysis (download-and-execute, cloaking, etc.).
-// Uses spawnSync with arg array to bypass shell entirely (prevents
-// command injection via $(...) or backtick expansion).
+// execFile does not invoke a shell. Await its verdict before allowing bash,
+// while leaving Pi's event loop responsive during the check.
 
-function checkTirith(command: string): Violation[] | null {
-	if (!tirithBinary) return null;
+function checkTirith(command: string): Promise<Violation[] | null> {
+	if (!tirithBinary) return Promise.resolve(null);
 
-	try {
-		const result = spawnSync(
-			tirithBinary,
-			["check", "--json", "--non-interactive", command],
-			{
-				encoding: "utf-8",
-				cwd: homeDir,
-				// Never block the agent indefinitely on a hung tirith process.
-				timeout: 10_000,
-				killSignal: "SIGKILL",
-			},
-		);
-
-		// spawnSync reports spawn failures and timeouts via result.error
-		// (ETIMEDOUT after `timeout` ms, ENOENT if the binary vanished).
-		// Degrade like a missing binary: warn and proceed.
-		if (result.error) {
-			const code = (result.error as NodeJS.ErrnoException).code || "";
-			console.warn(
-				`[guardrails] Tirith check ${code === "ETIMEDOUT" ? "timed out after 10s" : `failed (${code || result.error.message})`}; proceeding without tirith analysis`,
+	return new Promise((resolve) => {
+		try {
+			execFile(
+				tirithBinary,
+				["check", "--json", "--non-interactive", command],
+				{
+					encoding: "utf-8",
+					cwd: homeDir,
+					timeout: 10_000,
+					killSignal: "SIGKILL",
+					maxBuffer: 1024 * 1024,
+				},
+				(error, stdout) => {
+				const code = error?.code;
+				if (error && code !== 1 && code !== 2) {
+					console.warn(
+						`[guardrails] Tirith check ${error.killed ? "timed out after 10s" : `failed (${code || error.message})`}; proceeding without tirith analysis`,
+					);
+					resolve(null);
+					return;
+				}
+					// Exit 1 (block) and 2 (warn) still carry JSON findings.
+					let parsed: any = null;
+					try {
+						parsed = JSON.parse(stdout);
+					} catch {
+						// Missing or invalid JSON degrades like the previous implementation.
+					}
+					try {
+						if (parsed && Array.isArray(parsed.findings) && parsed.findings.length > 0) {
+							resolve(parsed.findings.map((f: any) => {
+								const severity: "critical" | "warning" =
+									f.severity === "HIGH" || f.severity === "CRITICAL"
+										? "critical"
+										: "warning";
+								const title = f.title || f.rule_id || "tirith finding";
+								const desc =
+									typeof f.description === "string"
+										? f.description.split("\n")[0]
+										: "";
+								return {
+									category: f.rule_id || "tirith",
+									severity,
+									message: desc ? `${title}: ${desc}` : title,
+								};
+							}));
+							return;
+						}
+					} catch (err: any) {
+						console.warn(`[guardrails] Tirith returned invalid findings: ${err.message || err}`);
+				}
+					resolve(null);
+				},
 			);
-			return null;
+		} catch (err: any) {
+			console.warn(`[guardrails] Tirith check failed: ${err.message || err}`);
+			resolve(null);
 		}
-
-		// tirith returns exit code 1 on block — that's expected.
-		// Parse stdout for findings regardless of exit code.
-		if (result.stdout) {
-			let parsed: any = null;
-			try {
-				parsed = JSON.parse(result.stdout);
-			} catch {
-				// stdout wasn't JSON — nothing to map.
-			}
-			// Map defensively: a finding with an unexpected shape (e.g. missing
-			// `description`) must not throw and silently disable the whole layer.
-			if (
-				parsed &&
-				Array.isArray(parsed.findings) &&
-				parsed.findings.length > 0
-			) {
-				return parsed.findings.map((f: any) => {
-					const severity: "critical" | "warning" =
-						f.severity === "HIGH" || f.severity === "CRITICAL"
-							? "critical"
-							: "warning";
-					const title = f.title || f.rule_id || "tirith finding";
-					const desc =
-						typeof f.description === "string"
-							? f.description.split("\n")[0]
-							: "";
-					return {
-						category: f.rule_id || "tirith",
-						severity,
-						message: desc ? `${title}: ${desc}` : title,
-					};
-				});
-			}
-		}
-
-		// Log unexpected exit codes (not 0=clean, not 1=block).
-		if (result.status !== 0 && result.status !== 1) {
-			console.warn(
-				`[guardrails] Tirith exited with unexpected status ${result.status}:`,
-				result.stderr || "(no stderr)",
-			);
-		}
-	} catch (err: any) {
-		// Genuine failure (e.g., binary missing, permission denied).
-		console.warn(`[guardrails] Tirith check failed: ${err.message || err}`);
-	}
-
-	return null;
+	});
 }
 
 
@@ -207,21 +195,6 @@ function formatViolationPrompt(violations: Violation[]): string {
 	return violations
 		.map((v) => `[${v.severity.toUpperCase()}] ${v.category}: ${v.message}`)
 		.join("\n");
-}
-
-// ── Desktop notification ──────────────────────────────────────
-// Fires a `notify-send` so the user gets a system-level alert when
-// guardrails prompts for permission.
-
-function notifyUser(summary: string, body: string): void {
-	try {
-		spawn("notify-send", [summary, body], {
-			detached: true,
-			stdio: "ignore",
-		}).on("error", () => {}).unref();
-	} catch {
-		// notify-send not available — silently skip.
-	}
 }
 
 // ── Confirm UI (overlay box matching ask_user styling) ─────────
@@ -627,7 +600,16 @@ export default function (pi: ExtensionAPI) {
 				const violations: Violation[] = [];
 				const nativeViolations = checkBashCommand(command, ctx.cwd);
 				if (nativeViolations) violations.push(...nativeViolations);
-				const tirithViolations = checkTirith(command);
+				const nativeCritical = violations.filter((v) => v.severity === "critical");
+				if (nativeCritical.length > 0) {
+					autoDenialCount++;
+					updateStatus(ctx);
+					return {
+						block: true,
+						reason: `Guardrail (auto-block): ${formatViolationPrompt(nativeCritical)}`,
+					};
+				}
+				const tirithViolations = await checkTirith(command);
 				if (tirithViolations) violations.push(...tirithViolations);
 
 				if (violations.length > 0) {
