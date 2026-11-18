@@ -1,4 +1,4 @@
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type Theme } from "@earendil-works/pi-coding-agent";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
@@ -29,8 +29,8 @@ interface Violation {
 // Extension root: directory containing this index.ts.
 const extensionRoot = __dirname;
 
-// Pi config directory: ~/.pi/agent
-const piConfigDir = path.join(os.homedir(), ".pi", "agent");
+// Use Pi's active config directory, including PI_CODING_AGENT_DIR overrides.
+const piConfigDir = getAgentDir();
 
 // Tirith binary path (resolved via `which`).
 let tirithBinary = "";

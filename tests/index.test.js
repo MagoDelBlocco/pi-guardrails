@@ -125,6 +125,18 @@ describe("read-before-write (index.ts)", () => {
 	});
 });
 
+it("protects the active Pi agent directory when overridden", { skip: !process.env.PI_CODING_AGENT_DIR }, async () => {
+	const cwd = mkdtempSync(path.join(os.tmpdir(), "guardrails-config-"));
+	const native = require("../native/build/Release/addon");
+	const violations = JSON.parse(native.checkPath(
+		cwd,
+		path.join(process.env.PI_CODING_AGENT_DIR, "settings.json"),
+		"write",
+		os.homedir(),
+	));
+	assert.ok(violations.some((v) => v.category === "self-disabling"));
+});
+
 // ── Audit purification regressions (index.ts) ─────────────────
 
 describe("audit fix: denied read does not mark file as read", () => {
