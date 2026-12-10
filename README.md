@@ -213,9 +213,9 @@ Tirith findings are mapped to guardrail severity:
 
 No shell profile changes are needed — the extension acts as the tirith integration layer.
 
-## Desktop Notifications
+## Terminal Status
 
-When guardrails pauses for user confirmation (warning-level violations), it sends a kitty OSC 99 notification through the terminal. This reaches kitty on your desktop even when Pi runs over SSH. The title and body are Base64 encoded, and long messages are split into protocol-sized chunks. Notifications are skipped when stdout is not a terminal. No `notify-send` or remote desktop session is required.
+On Pi 1.5.1 and later, warning-level confirmations report `blocked` with `kind=permission` through Pi’s OSC 7501 support. The status follows the confirmation dialog, and the terminal chooses how to display it.
 
 ## Testing
 

@@ -3,7 +3,6 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
 import { execFile, spawnSync } from "node:child_process";
-import { notifyUser } from "./notifications.js";
 import { createRequire } from "node:module";
 import {
 	type Component,
@@ -407,6 +406,7 @@ async function askConfirm(
 		) => new ConfirmComponent(message, theme, done),
 		{
 			overlay: true,
+			blocked: { kind: "permission", message: "Guardrail violation" },
 			overlayOptions: {
 				anchor: "center" as const,
 				width: "92%",
@@ -583,7 +583,6 @@ export default function (pi: ExtensionAPI) {
 					}
 
 					const prompt = formatViolationPrompt(violations);
-					notifyUser("Guardrail: permission needed", violations[0].message);
 					const allowed = await askConfirm(ctx, `${prompt}\n\nAllow access?`);
 					if (!allowed) {
 						return { block: true, reason: "Guardrail: access denied by user" };
@@ -625,7 +624,6 @@ export default function (pi: ExtensionAPI) {
 
 					const warnings = violations.filter((v) => v.severity === "warning");
 					const prompt = formatViolationPrompt(warnings);
-					notifyUser("Guardrail: permission needed", warnings[0].message);
 					const allowed = await askConfirm(
 						ctx,
 						`${prompt}\n\nAllow this command?`,

@@ -264,6 +264,13 @@ describe("security regressions (Pi hook)", () => {
 		assert.equal((await h.tool("bash", { command: "git add file" }))?.block, true);
 		h.ctx.hasUI = true;
 		let answer = false, prompts = 0;
+		let overlays = 0;
+		h.ctx.ui.custom = async (_factory, options) => {
+			assert.equal(options.overlay, true);
+			assert.deepEqual(options.blocked, { kind: "permission", message: "Guardrail violation" });
+			overlays++;
+			return undefined;
+		};
 		h.ctx.ui.confirm = async (_title, message) => {
 			assert.match(message, /\[WARNING\] git:/);
 			assert.match(message, /git add file/);
@@ -274,6 +281,7 @@ describe("security regressions (Pi hook)", () => {
 		answer = true;
 		assert.equal(await h.tool("bash", { command: "git add file" }), undefined);
 		assert.equal(prompts, 2);
+		assert.equal(overlays, 2);
 	});
 
 	it("a headless warning does not write terminal notifications or crash", () => {
