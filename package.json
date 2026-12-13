@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "type": "module",
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "*",
     "node-addon-api": "^8.0.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
   },
   "pi": {
     "extensions": ["./index.ts"]
