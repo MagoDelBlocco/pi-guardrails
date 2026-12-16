@@ -11,6 +11,21 @@ Guardrails prevents the coding agent from performing dangerous operations by cla
 | **Critical** | Auto-blocked — the tool call is rejected without user interaction |
 | **Warning**  | Prompts the user for confirmation before allowing                 |
 
+## Unattended workers
+
+Set `PI_GUARDRAILS_MODE=deny` in the worker process before loading the
+extension to automatically block warnings even with an interactive UI.
+The default `interactive` mode asks for confirmation when UI is available.
+Headless sessions deny warnings. Unknown nonempty modes also deny warnings.
+Critical findings always block. Denials include the rule and count in the
+status indicator.
+
+An extension can require denial for its instance by emitting
+`guardrails:require-deny` on Pi's event bus with a `ready` callback.
+Guardrails acknowledges after checking the loaded native Git classifier.
+This request only tightens policy. The `guardrails:blocked` event carries
+`toolName` and `categories` for telemetry without command text.
+
 ## Rule Modules
 
 ### A. Shell Composition (Critical)

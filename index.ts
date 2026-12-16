@@ -426,10 +426,6 @@ async function askConfirm(
 	return !!result;
 }
 
-// ── State ──────────────────────────────────────────────────────
-
-let autoDenialCount = 0;
-
 // ── Read-before-write state ──────────────────────────────────
 // Match Pi's path spelling normalization before any native or ledger checks.
 // Keep relative paths relative here so the native cwd-escape rule still applies.
@@ -476,6 +472,10 @@ function normalizePath(filePath: string, cwd: string): string {
 // ── Extension ──────────────────────────────────────────────────
 
 export default function (pi: ExtensionAPI) {
+	let autoDenialCount = 0;
+	const mode = process.env.PI_GUARDRAILS_MODE;
+	// Unrecognized explicit settings must never open an unattended prompt.
+	let denyWarnings = Boolean(mode && mode !== "interactive");
 	// Only successful tool results count as having seen or created a file.
 	const readPaths = new Set<string>();
 	pi.on("tool_result", async (event, ctx) => {
@@ -503,6 +503,21 @@ export default function (pi: ExtensionAPI) {
 			"guardrails",
 			ctx.ui.theme.bg("toolSuccessBg", ctx.ui.theme.fg("success", label)),
 		);
+	}
+
+	function autoBlock(ctx: Parameters<typeof updateStatus>[0], toolName: string, violations: Violation[]) {
+		autoDenialCount++;
+		// Include Git in telemetry even if a different rule takes precedence.
+		const categories = [...new Set(violations.map(v => v.category))];
+		const critical = violations.filter(v => v.severity === "critical");
+		const reason = formatViolationPrompt(critical.length ? critical : violations).slice(0, 1200);
+		// Metrics and UI failures must never undo a block.
+		try { pi.events?.emit("guardrails:blocked", { toolName, categories }); }
+		catch { /* Optional observer. */ }
+		try { updateStatus(ctx); }
+		catch { /* A headless host may omit the status UI. */ }
+		const hint = categories.includes("git") ? " Inspect the baseline with git show HEAD:path/to/file or git diff." : "";
+		return { block: true, reason: `Guardrail (auto-block): ${reason}${hint}` };
 	}
 
 	pi.on("tool_call", async (event, ctx) => {
@@ -572,16 +587,9 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				if (violations) {
-					const critical = violations.filter((v) => v.severity === "critical");
-					if (critical.length > 0) {
-						autoDenialCount++;
-						updateStatus(ctx);
-						return {
-							block: true,
-							reason: `Guardrail (auto-block): ${formatViolationPrompt(critical)}`,
-						};
+					if (denyWarnings || !ctx.hasUI || !ctx.ui || violations.some(v => v.severity === "critical")) {
+						return autoBlock(ctx, event.toolName, violations);
 					}
-
 					const prompt = formatViolationPrompt(violations);
 					const allowed = await askConfirm(ctx, `${prompt}\n\nAllow access?`);
 					if (!allowed) {
@@ -599,31 +607,15 @@ export default function (pi: ExtensionAPI) {
 				const violations: Violation[] = [];
 				const nativeViolations = checkBashCommand(command, ctx.cwd);
 				if (nativeViolations) violations.push(...nativeViolations);
-				const nativeCritical = violations.filter((v) => v.severity === "critical");
-				if (nativeCritical.length > 0) {
-					autoDenialCount++;
-					updateStatus(ctx);
-					return {
-						block: true,
-						reason: `Guardrail (auto-block): ${formatViolationPrompt(nativeCritical)}`,
-					};
-				}
+				if (violations.some(v => v.severity === "critical")) return autoBlock(ctx, event.toolName, violations);
 				const tirithViolations = await checkTirith(command);
 				if (tirithViolations) violations.push(...tirithViolations);
 
 				if (violations.length > 0) {
-					const critical = violations.filter((v) => v.severity === "critical");
-					if (critical.length > 0) {
-						autoDenialCount++;
-						updateStatus(ctx);
-						return {
-							block: true,
-							reason: `Guardrail (auto-block): ${formatViolationPrompt(critical)}`,
-						};
+					if (denyWarnings || !ctx.hasUI || !ctx.ui || violations.some(v => v.severity === "critical")) {
+						return autoBlock(ctx, event.toolName, violations);
 					}
-
-					const warnings = violations.filter((v) => v.severity === "warning");
-					const prompt = formatViolationPrompt(warnings);
+					const prompt = formatViolationPrompt(violations);
 					const allowed = await askConfirm(
 						ctx,
 						`${prompt}\n\nAllow this command?`,
@@ -634,5 +626,16 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 		}
+	});
+
+	// A worker can require stricter enforcement regardless of extension load
+	// order. Never let a bus message relax the policy for this instance.
+	pi.events?.on("guardrails:require-deny", (request: unknown) => {
+		const ready = (request as { ready?: () => void } | undefined)?.ready;
+		if (typeof ready !== "function") return;
+		denyWarnings = true;
+		// Check the installed native binary too, in case it predates Git rules.
+		const checks = ["git restore -- guardrails-probe", "git checkout -- guardrails-probe", "git stash", "git reset --hard"];
+		if (checks.every(command => checkBashCommand(command, process.cwd())?.some(v => v.category === "git"))) ready();
 	});
 }

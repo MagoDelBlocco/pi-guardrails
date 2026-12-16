@@ -7,6 +7,7 @@
  * Run with: node --test tests/index.test.js
  */
 
+import { EventEmitter } from "node:events";
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -27,6 +28,7 @@ const extensionFactory = jiti("../index.ts");
 function makeHarness(cwd, ui = {}) {
 	const handlers = {};
 	const pi = {
+		events: new EventEmitter(),
 		on(event, handler) {
 			handlers[event] = handler;
 		},
@@ -51,6 +53,7 @@ function makeHarness(cwd, ui = {}) {
 	Object.assign(ctx, ui);
 
 	return {
+		events: pi.events,
 		async session() {
 			await handlers.session_start({}, ctx);
 		},
@@ -257,6 +260,60 @@ describe("security regressions (Pi hook)", () => {
 		const executable = fs.realpathSync(found.stdout.trim());
 		const vs = JSON.parse(native.checkPath(tmpDir, executable, "edit", os.homedir()));
 		assert.ok(vs?.some(v => v.category === "self-disabling"));
+	});
+
+	it("denies warnings in interactive worker mode and preserves parent prompts", async () => {
+		const previous = process.env.PI_GUARDRAILS_MODE;
+		let worker;
+		try {
+			process.env.PI_GUARDRAILS_MODE = "deny";
+			worker = makeHarness(tmpDir, { hasUI: true });
+		} finally {
+			if (previous === undefined) delete process.env.PI_GUARDRAILS_MODE;
+			else process.env.PI_GUARDRAILS_MODE = previous;
+		}
+		await worker.session();
+		worker.ctx.ui.custom = worker.ctx.ui.confirm = assert.fail;
+		const blocked = [];
+		worker.events.on("guardrails:blocked", event => blocked.push(event));
+		let status;
+		worker.ctx.ui.setStatus = (_, label) => { status = label; };
+		for (const command of ["git checkout -- A", "git restore A", "git reset --hard", "git stash"]) {
+			const denial = await worker.tool("bash", { command });
+			assert.equal(denial.block, true);
+			assert.match(denial.reason, /auto-block.*git:.*git show HEAD/);
+		}
+		assert.match(status, /4 auto-blocks/);
+		assert.equal(blocked.length, 4);
+		assert.deepEqual(blocked[0], { toolName: "bash", categories: ["git"] });
+		assert.equal((await worker.tool("read", { path: "../outside.txt" })).block, true);
+		for (const command of ["git diff", "git show HEAD:A", "git status"]) {
+			assert.equal(await worker.tool("bash", { command }), undefined);
+		}
+		h.ctx.hasUI = true;
+		h.ctx.ui.custom = async () => true;
+		assert.equal(await h.tool("bash", { command: "git stash" }), undefined);
+	});
+
+	it("retains Git telemetry when a critical finding takes precedence", async () => {
+		const events = [];
+		h.events.on("guardrails:blocked", event => events.push(event));
+		const result = await h.tool("bash", { command: "git restore -- A && bash -c 'true'" });
+		assert.equal(result.block, true);
+		assert.match(result.reason, /CRITICAL.*shell-composition/);
+		assert.equal(events.length, 1);
+		assert.ok(events[0].categories.includes("git"));
+		assert.ok(events[0].categories.includes("shell-composition"));
+	});
+
+	it("acknowledges strict mode only after checking the installed Git classifier", async () => {
+		h.ctx.hasUI = true;
+		h.ctx.ui.custom = h.ctx.ui.confirm = assert.fail;
+		let ready = false;
+		h.events.emit("guardrails:require-deny", { ready: () => { ready = true; } });
+		assert.ok(ready);
+		h.events.on("guardrails:blocked", () => { throw new Error("observer failed"); });
+		assert.equal((await h.tool("bash", { command: "git restore -- A" })).block, true);
 	});
 
 	it("Git requires approval, respects denial, and fails closed headless", async () => {
