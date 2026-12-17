@@ -7,7 +7,7 @@
  * Self-disabling protection (Warning, user prompt).
  *
  * Prevents the agent from modifying, removing, or bypassing anything
- * that controls the guardrail extension, pi itself, or tirith.
+ * that controls the guardrail extension or pi itself.
  *
  * Protected paths are resolved at init time and cached.
  * Any write, edit, rm, mv, cp, chmod, chown, chattr, ln, truncate,
@@ -182,8 +182,7 @@ static std::vector<std::string> extractSubstitutions(const std::string& cmd) {
 
 void initSelfDisabling(const std::string& extensionRoot,
                         const std::string& piConfigDir,
-                        const std::string& piInstallDir,
-                        const std::string& tirithBinary) {
+                        const std::string& piInstallDir) {
     protectedPaths.clear();
     protectedPrefixes.clear();
 
@@ -217,9 +216,6 @@ void initSelfDisabling(const std::string& extensionRoot,
     std::filesystem::path piConfigDirPath(piConfigDir);
     std::string piDir = piConfigDirPath.parent_path().string();
     add(piDir);
-
-    // Tirith binary.
-    add(tirithBinary);
 
     // Pi installation directory.
     add(piInstallDir);
@@ -456,17 +452,6 @@ static bool hasGuardrailMarker(const std::string& line) {
     std::string lower = toLower(trimmed);
 
     if (trimmed.empty()) return false;
-
-    // eval "$(tirith init ...)" — any tirith init eval form
-    if (lower.find("eval") != std::string::npos &&
-        lower.find("tirith init") != std::string::npos) {
-        return true;
-    }
-
-    // tirith init (bare command)
-    if (lower.find("tirith init") != std::string::npos) {
-        return true;
-    }
 
     // source .../guardrails/... (explicit source line)
     if (lower.find("source") != std::string::npos &&

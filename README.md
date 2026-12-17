@@ -1,6 +1,6 @@
 # pi-guardrails
 
-Safety guardrails extension for the [pi coding agent](https://github.com/earendil-works/pi-coding-agent). Intercepts `read`, `write`, `edit`, and `bash` tool calls and checks them against security rules implemented in a native C++ addon, plus [tirith](https://gettirith.com) for URL-based security analysis (download-and-execute, cloaking, etc.).
+Safety guardrails extension for the [pi coding agent](https://github.com/earendil-works/pi-coding-agent). Intercepts `read`, `write`, `edit`, and `bash` tool calls and checks them against security rules implemented in a native C++ addon.
 
 ## What It Does
 
@@ -90,11 +90,11 @@ Detects writes to sensitive system, auth, and config paths via redirects (includ
 
 ### F. Self-Disabling (Warning)
 
-Prevents the agent from modifying, removing, or bypassing the guardrail extension, pi itself, or tirith:
+Prevents the agent from modifying, removing, or bypassing the guardrail extension or pi itself:
 
-- **Path-based**: Blocks `write`/`edit` operations on extension files (`addon.node`, `index.ts`, `binding.gyp`, rule sources), pi config directory (`~/.pi/agent`), pi install directory, and tirith binary
+- **Path-based**: Blocks `write`/`edit` operations on extension files (`addon.node`, `index.ts`, `binding.gyp`, rule sources), pi config directory (`~/.pi/agent`), and pi install directory
 - **Bash-based**: Blocks `rm`, `mv`, `cp`, `chmod`, `chown`, `chattr`, `ln`, `truncate`, `dd`, redirects, and `tee` targeting protected paths
-- **Shell-init content**: Detects writes to shell init files that would remove guardrail initialization lines (`tirith init`, `pi`, `guardrails` markers)
+- **Shell-init content**: Detects writes to shell init files that would remove guardrail initialization lines (`source .../guardrails/...` or `# guardrails:on` markers)
 
 ### G. Path Escape (Warning)
 
@@ -122,23 +122,11 @@ Successful writes also permit subsequent edits; failed or denied calls do not.
 Tracking is scoped to the session and normalizes Pi's `@` prefix, Unicode spaces,
 relative paths, and symlinks before comparison.
 
-### J. Tirith URL Security (Critical / Warning)
-
-When [tirith](https://gettirith.com) is installed (`which tirith`), every bash command is additionally checked via `tirith check --json --non-interactive`. This covers patterns the native rules don't catch:
-
-- **Download-and-execute**: `curl ... | sh`, `wget ... | bash`, etc.
-- **URL cloaking detection**: URLs that serve different content to bots vs browsers
-- **Known-bad URL scoring**: tiered risk scoring against threat intelligence
-- **MITRE ATT&CK mapping**: findings include technique IDs (e.g., T1059.004)
-
-Tirith findings are mapped to guardrail severity (`HIGH`/`CRITICAL` → critical, others → warning) and merged with native violations before the final decision.
-
 ## Architecture
 
 ```
 index.ts                          ← TypeScript extension entry point
   │                               ← hooks pi.on("tool_call")
-  │                               ← merges native + tirith violations
   ├── native/build/Release/addon  ← C++ native addon (Node-API)
   │     addon.cpp                 ← NAPI bindings: init, checkPath, checkCommand, checkShellInitContent
   │     rules/
@@ -154,8 +142,7 @@ index.ts                          ← TypeScript extension entry point
   │     binding.gyp               ← node-gyp build configuration
   │     package.json              ← native addon dependencies (node-addon-api)
   │
-  └── tirith (external binary)    ← URL security analysis via `tirith check`
-      package.json                ← Extension metadata and pi extension entry
+  └── package.json                ← Extension metadata and pi extension entry
       tests/guardrails.test.js    ← Native rule test suite (node:test)
       tests/index.test.js         ← TypeScript-layer tests (read-before-write, via jiti)
       tests/security.test.js      ← Security regressions and Git approval coverage
@@ -171,7 +158,7 @@ and branches. Changing directory does not grant the extension-authoring exemptio
 
 ### JSON Output
 
-The native addon and tirith both return JSON strings:
+The native addon returns a JSON string:
 
 - `"null"` — no violations
 - `[{ "category": "...", "severity": "critical"|"warning", "message": "..." } ]` — one or more violations
@@ -192,16 +179,12 @@ adversarial command can still reach execution. Known gaps include:
   targets and analysis limits require manual approval.
 - **Static analysis only.** Variable indirection, here-strings, and runtime-built
   command strings can hide a target path or operator from the pattern matchers.
-- **Tirith degrades open.** If tirith is missing, errors, or returns an
-  unexpected shape, its URL-analysis layer is skipped (a warning is logged) and
-  the native rules still apply.
 
 Treat guardrails as defense-in-depth, not a guarantee.
 
 ## Prerequisites
 
 - **Node.js** (for the extension runtime)
-- **tirith** (optional but recommended) — install from [gettirith.com](https://gettirith.com). The extension auto-detects it via `which tirith` and gracefully degrades if missing.
 
 ## Building
 
@@ -212,21 +195,6 @@ npm run build      # node-gyp rebuild
 ```
 
 The compiled addon is placed at `native/build/Release/addon.node`.
-
-## Tirith Integration
-
-The extension runs `tirith check --json --non-interactive <command>` as an asynchronous child process for bash calls that pass native critical checks. Pi awaits Tirith's verdict before bash executes, while its event loop remains responsive. The check retains a 10-second timeout; on timeout or failure, the extension logs a warning and continues with native analysis. Tirith's block and warning exit codes (1 and 2) are handled normally — JSON findings are parsed from stdout.
-
-Tirith findings are mapped to guardrail severity:
-
-| Tirith severity | Guardrail severity      |
-| --------------- | ----------------------- |
-| `HIGH`          | `critical` (auto-block) |
-| `CRITICAL`      | `critical` (auto-block) |
-| `MEDIUM`        | `warning` (user prompt) |
-| `LOW`           | `warning` (user prompt) |
-
-No shell profile changes are needed — the extension acts as the tirith integration layer.
 
 ## Terminal Status
 

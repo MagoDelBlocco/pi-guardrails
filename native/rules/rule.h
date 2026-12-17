@@ -107,8 +107,7 @@ std::vector<Violation> checkSensitivePaths(const std::string& command,
 // E. Self-disabling protection (Warning, user prompt)
 void initSelfDisabling(const std::string& extensionRoot,
                         const std::string& piConfigDir,
-                        const std::string& piInstallDir,
-                        const std::string& tirithBinary);
+                        const std::string& piInstallDir);
 
 // Check a path-based tool call against self-disabling protected paths.
 // operation: "read" | "write" | "edit"
@@ -126,7 +125,7 @@ std::vector<Violation> checkSelfDisablingCommand(const std::string& command,
 
 // Check if writing `newContent` to `targetPath` would remove guardrail
 // lines from a shell init file. Returns violations if guardrail markers
-// (tirith init, pi-guardrails source, explicit marker) are absent from
+// (pi-guardrails source, explicit marker) are absent from
 // newContent but the target is a known shell init file.
 std::vector<Violation> checkShellInitContent(const std::string& targetPath,
                                                const std::string& newContent,

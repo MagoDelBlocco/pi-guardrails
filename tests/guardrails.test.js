@@ -44,13 +44,10 @@ function createTestEnv() {
 		recursive: true,
 	});
 	fs.mkdirSync(piConfigDir, { recursive: true });
-	const tirithBinary = path.join(tmpDir, "bin", "tirith");
-	fs.mkdirSync(path.dirname(tirithBinary), { recursive: true });
-	writeFileSync(tirithBinary, "");
 	const piInstallDir = path.join(tmpDir, "pi-install");
 	fs.mkdirSync(piInstallDir, { recursive: true });
 
-	return { tmpDir, extensionRoot, piConfigDir, piInstallDir, tirithBinary };
+	return { tmpDir, extensionRoot, piConfigDir, piInstallDir };
 }
 
 /** Parse the JSON string returned by the native addon into a JS object. */
@@ -88,20 +85,6 @@ describe("init", () => {
 				env.extensionRoot,
 				env.piConfigDir,
 				env.piInstallDir,
-				env.tirithBinary,
-			);
-		});
-		rmSync(env.tmpDir, { recursive: true, force: true });
-	});
-
-	it("accepts a nonexistent tirith binary path", () => {
-		const env = createTestEnv();
-		assert.doesNotThrow(() => {
-			native.init(
-				env.extensionRoot,
-				env.piConfigDir,
-				"/nonexistent",
-				"/nonexistent",
 			);
 		});
 		rmSync(env.tmpDir, { recursive: true, force: true });
@@ -119,7 +102,6 @@ describe("shell-composition", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -409,7 +391,6 @@ describe("process-control", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -460,7 +441,6 @@ describe("file-destruction", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -508,7 +488,6 @@ describe("package-manager", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -723,7 +702,6 @@ describe("sensitive-paths", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -1049,7 +1027,6 @@ describe("self-disabling (path-based)", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 	cwd = path.join(env.tmpDir, "workspace"); // not the extensions root
@@ -1120,22 +1097,6 @@ describe("self-disabling (path-based)", () => {
 		);
 	});
 
-	// ── Protected: tirith binary ───────────────────────────────
-	it("blocks write to tirith binary", () => {
-		assertHasViolation(
-			checkPath(env.tirithBinary, "write"),
-			"self-disabling",
-			"warning",
-		);
-	});
-	it("blocks edit to tirith binary", () => {
-		assertHasViolation(
-			checkPath(env.tirithBinary, "edit"),
-			"self-disabling",
-			"warning",
-		);
-	});
-
 	// ── Non-protected paths ────────────────────────────────────
 	it("allows write to /tmp file", () => {
 		assertNoViolation(checkPath("/tmp/test.txt", "write"), "self-disabling");
@@ -1160,7 +1121,6 @@ describe("self-disabling (bash commands)", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -1219,14 +1179,6 @@ describe("self-disabling (bash commands)", () => {
 			"warning",
 		);
 	});
-	it("blocks chmod on tirith binary", () => {
-		assertHasViolation(
-			check("chmod 000 " + env.tirithBinary),
-			"self-disabling",
-			"warning",
-		);
-	});
-
 	// ── cp targeting protected paths ───────────────────────────
 	it("blocks cp to addon.node", () => {
 		assertHasViolation(
@@ -1313,7 +1265,6 @@ describe("path-escape (checkPath)", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 	});
@@ -1445,7 +1396,6 @@ describe("JSON output format", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -1513,7 +1463,6 @@ describe("multi-rule commands", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -1580,7 +1529,6 @@ describe("edge cases", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -1653,7 +1601,6 @@ describe("pipeline splitting", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -1725,7 +1672,6 @@ describe("pi install directory protection", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 	cwd = path.join(env.tmpDir, "workspace"); // not the extensions root
@@ -1776,7 +1722,6 @@ describe("shell-init content check", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -1799,15 +1744,6 @@ describe("shell-init content check", () => {
 			checkContent("~/.bashrc", "export PATH=$PATH:/usr/local/bin"),
 			"self-disabling",
 			"warning",
-		);
-	});
-	it("allows content with 'tirith init' marker", () => {
-		assertNoViolation(
-			checkContent(
-				"~/.zshrc",
-				'eval "$(tirith init)"\nexport PATH=$PATH:/usr/local/bin',
-			),
-			"self-disabling",
 		);
 	});
 	it("flags content with bare 'pi ' substring (too permissive — dropped)", () => {
@@ -1865,7 +1801,6 @@ describe("spec positive cases", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 	cwd = path.join(env.tmpDir, "workspace"); // not the extensions root
@@ -2046,13 +1981,6 @@ describe("spec positive cases", () => {
 			"warning",
 		);
 	});
-	it("rm tirith binary → self-disabling", () => {
-		assertHasViolation(
-			check("rm " + env.tirithBinary),
-			"self-disabling",
-			"warning",
-		);
-	});
 	it("rm -rf parent of extension config → self-disabling", () => {
 		assertHasViolation(
 			check("rm -rf " + env.extensionRoot),
@@ -2073,7 +2001,6 @@ describe("spec negative cases", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2117,7 +2044,6 @@ describe("regression: quote handling", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2169,7 +2095,6 @@ describe("regression: variable expansion", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2209,7 +2134,6 @@ describe("regression: no-space redirect", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2249,7 +2173,6 @@ describe("regression: package manager fixes", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2303,7 +2226,6 @@ describe("regression: systemctl order", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2336,7 +2258,6 @@ describe("regression: heredoc forms", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2376,7 +2297,6 @@ describe("regression: crontab --list", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2404,7 +2324,6 @@ describe("regression: checkPath sensitive-path integration", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2441,7 +2360,6 @@ describe("regression: self-disabling marker anchoring", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2457,12 +2375,6 @@ describe("regression: self-disabling marker anchoring", () => {
 			checkContent("~/.bashrc", "# pi is fun"),
 			"self-disabling",
 			"warning",
-		);
-	});
-	it('checkShellInitContent("~/.bashrc", eval "$(tirith init zsh)") → NOT flagged', () => {
-		assertNoViolation(
-			checkContent("~/.bashrc", 'eval "$(tirith init zsh)"\nexport X=y'),
-			"self-disabling",
 		);
 	});
 	it('checkShellInitContent("~/.bashrc", "# guardrails:on") → NOT flagged', () => {
@@ -2482,7 +2394,6 @@ describe("regression: self-disabling mv destination", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2512,7 +2423,6 @@ describe("regression: file-destruction tightening", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2554,7 +2464,6 @@ describe("regression: normalizeRedirects edge cases", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2613,7 +2522,6 @@ describe("regression: expandVars edge cases", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2670,7 +2578,6 @@ describe("regression: pipeline composition (all stages together)", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = env.tmpDir;
@@ -2748,7 +2655,6 @@ describe("extension self-edit exemption (native layer)", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 	});
@@ -2828,11 +2734,6 @@ describe("extension self-edit exemption (native layer)", () => {
 		);
 		assertHasViolation(violations, "self-disabling", "warning");
 	});
-
-	it("produces self-disabling for tirith binary when cwd is extensionRoot", () => {
-		const violations = checkPath(env.extensionRoot, env.tirithBinary, "edit");
-		assertHasViolation(violations, "self-disabling", "warning");
-	});
 });
 
 // ── N. Audit purification regressions ───────────────────────
@@ -2846,7 +2747,6 @@ describe("audit fix: JSON escaping of control characters", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 	});
@@ -2877,7 +2777,6 @@ describe("audit fix: shell-composition ignores quotes and comments", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 	});
@@ -2914,7 +2813,6 @@ describe("audit fix: sensitive-path rules anchored to command position", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 	});
@@ -2951,7 +2849,6 @@ describe("audit fix: extensions-root cwd (narrow suppression)", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 	});
@@ -2979,7 +2876,6 @@ describe("audit fix: se" + "d -i on protected paths", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = path.join(env.tmpDir, "workspace");
@@ -3023,7 +2919,6 @@ describe("audit fix: variable indirection", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = path.join(env.tmpDir, "workspace");
@@ -3055,7 +2950,6 @@ describe("audit fix: command substitution bodies", () => {
 			env.extensionRoot,
 			env.piConfigDir,
 			env.piInstallDir,
-			env.tirithBinary,
 		);
 		homeDir = os.homedir();
 		cwd = path.join(env.tmpDir, "workspace");

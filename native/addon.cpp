@@ -309,17 +309,16 @@ static std::vector<Violation> analyzeCommand(const std::string& command,
 } // anonymous namespace
 
 /*
- * init(extensionRoot, piConfigDir, piInstallDir, tirithBinary)
+ * init(extensionRoot, piConfigDir, piInstallDir)
  *
  * Called once at extension startup to cache protected paths.
  */
 Napi::Value InitAddon(const Napi::CallbackInfo& info) {
-    if (!argsAreStrings(info, 4)) return info.Env().Undefined();
+    if (!argsAreStrings(info, 3)) return info.Env().Undefined();
     std::string extensionRoot = info[0].As<Napi::String>().Utf8Value();
     std::string piConfigDir   = info[1].As<Napi::String>().Utf8Value();
     std::string piInstallDir  = info[2].As<Napi::String>().Utf8Value();
-    std::string tirithBinary  = info[3].As<Napi::String>().Utf8Value();
-    initSelfDisabling(extensionRoot, piConfigDir, piInstallDir, tirithBinary);
+    initSelfDisabling(extensionRoot, piConfigDir, piInstallDir);
     return info.Env().Undefined();
 }
 

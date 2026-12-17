@@ -13,7 +13,7 @@ beforeEach(() => {
 	extension = path.join(home, ".pi/agent/extensions/guardrails");
 	for (const dir of [cwd, extension, home + "/.ssh", home + "/dotfiles", root + "/bin"])
 		fs.mkdirSync(dir, { recursive: true });
-	native.init(extension, home + "/.pi/agent", root + "/bin", root + "/tirith");
+	native.init(extension, home + "/.pi/agent", root + "/bin");
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 const check = (cmd, dir = cwd) => JSON.parse(native.checkCommand(cmd, home, dir)) ?? [];

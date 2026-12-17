@@ -2,7 +2,7 @@ import { getAgentDir, type ExtensionAPI, type Theme } from "@earendil-works/pi-c
 import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
-import { execFile, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import {
 	type Component,
@@ -31,20 +31,6 @@ const extensionRoot = __dirname;
 // Use Pi's active config directory, including PI_CODING_AGENT_DIR overrides.
 const piConfigDir = getAgentDir();
 
-// Tirith binary path (resolved via `which`).
-let tirithBinary = "";
-try {
-	const result = spawnSync("which", ["tirith"], {
-		encoding: "utf-8",
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	if (result.status === 0 && result.stdout) {
-		tirithBinary = result.stdout.trim();
-	}
-} catch {
-	// tirith not installed — no protection for it.
-}
-
 // Resolve npm's launcher symlink, then find the package owning the executable.
 let piInstallDir = "/nonexistent";
 try {
@@ -69,12 +55,7 @@ try {
 const homeDir = os.homedir();
 
 // Initialize the native addon with protected paths.
-native.init(
-	extensionRoot,
-	piConfigDir,
-	piInstallDir,
-	tirithBinary || "/nonexistent",
-);
+native.init(extensionRoot, piConfigDir, piInstallDir);
 
 // ── Parsing ───────────────────────────────────────────────────
 
@@ -117,78 +98,6 @@ function checkBashCommand(command: string, cwd: string): Violation[] | null {
 	const raw = native.checkCommand(command, homeDir, cwd) as string;
 	return parseViolations(raw);
 }
-
-// ── Tirith integration ────────────────────────────────────────
-// Calls `tirith check --json --non-interactive <cmd>` to run URL-based
-// security analysis (download-and-execute, cloaking, etc.).
-// execFile does not invoke a shell. Await its verdict before allowing bash,
-// while leaving Pi's event loop responsive during the check.
-
-function checkTirith(command: string): Promise<Violation[] | null> {
-	if (!tirithBinary) return Promise.resolve(null);
-
-	return new Promise((resolve) => {
-		try {
-			execFile(
-				tirithBinary,
-				["check", "--json", "--non-interactive", command],
-				{
-					encoding: "utf-8",
-					cwd: homeDir,
-					timeout: 10_000,
-					killSignal: "SIGKILL",
-					maxBuffer: 1024 * 1024,
-				},
-				(error, stdout) => {
-				const code = error?.code;
-				if (error && code !== 1 && code !== 2) {
-					console.warn(
-						`[guardrails] Tirith check ${error.killed ? "timed out after 10s" : `failed (${code || error.message})`}; proceeding without tirith analysis`,
-					);
-					resolve(null);
-					return;
-				}
-					// Exit 1 (block) and 2 (warn) still carry JSON findings.
-					let parsed: any = null;
-					try {
-						parsed = JSON.parse(stdout);
-					} catch {
-						// Missing or invalid JSON degrades like the previous implementation.
-					}
-					try {
-						if (parsed && Array.isArray(parsed.findings) && parsed.findings.length > 0) {
-							resolve(parsed.findings.map((f: any) => {
-								const severity: "critical" | "warning" =
-									f.severity === "HIGH" || f.severity === "CRITICAL"
-										? "critical"
-										: "warning";
-								const title = f.title || f.rule_id || "tirith finding";
-								const desc =
-									typeof f.description === "string"
-										? f.description.split("\n")[0]
-										: "";
-								return {
-									category: f.rule_id || "tirith",
-									severity,
-									message: desc ? `${title}: ${desc}` : title,
-								};
-							}));
-							return;
-						}
-					} catch (err: any) {
-						console.warn(`[guardrails] Tirith returned invalid findings: ${err.message || err}`);
-				}
-					resolve(null);
-				},
-			);
-		} catch (err: any) {
-			console.warn(`[guardrails] Tirith check failed: ${err.message || err}`);
-			resolve(null);
-		}
-	});
-}
-
-
 
 function formatViolationPrompt(violations: Violation[]): string {
 	return violations
@@ -603,13 +512,9 @@ export default function (pi: ExtensionAPI) {
 		if (event.toolName === "bash") {
 			const command = (event.input as { command?: string }).command;
 			if (command) {
-				// Combine native guardrail checks with tirith URL analysis.
 				const violations: Violation[] = [];
 				const nativeViolations = checkBashCommand(command, ctx.cwd);
 				if (nativeViolations) violations.push(...nativeViolations);
-				if (violations.some(v => v.severity === "critical")) return autoBlock(ctx, event.toolName, violations);
-				const tirithViolations = await checkTirith(command);
-				if (tirithViolations) violations.push(...tirithViolations);
 
 				if (violations.length > 0) {
 					if (denyWarnings || !ctx.hasUI || !ctx.ui || violations.some(v => v.severity === "critical")) {
